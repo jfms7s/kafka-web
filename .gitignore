@@ -9,3 +9,5 @@ frontend/dist/
 .env
 .quality/
 .worktrees/
+backend/mutants/
+backend/reports/mutation/
