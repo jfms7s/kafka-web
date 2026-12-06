@@ -27,6 +27,19 @@ testpaths = ["tests"]
 addopts = "-m 'not integration'"
 markers = ["integration: needs a running Kafka container (podman)"]
 
+[tool.mutmut]
+# Mutates the backend package except the live stream. Run it through scripts/ci/mutation.sh, which
+# keeps the mutants away from the real config directory, the OS keyring and (locally) the network.
+source_paths = ["kafka_web"]
+# The live stream (WebSocket route and worker thread) is left out to keep a run under 45 minutes:
+# a mutant that breaks it leaves its test blocked on a WebSocket receive until mutmut's wall
+# timeout (about 2 minutes each), and a full run was on course for well over an hour.
+do_not_mutate = ["kafka_web/api/stream.py", "kafka_web/services/stream.py"]
+# The unit tests only (about 25 s): they use fake Kafka clients and an in-memory keyring. The
+# integration suite (tests/integration, `-m integration`) starts Kafka containers and stays out,
+# so the score is a lower bound.
+pytest_add_cli_args_test_selection = ["tests/unit"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"
@@ -38,6 +51,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 dev = [
     "httpx>=0.28.1",
     "httpx2>=2.13.1",
+    "mutmut==3.10.0",
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
     "ruff>=0.16.9",
