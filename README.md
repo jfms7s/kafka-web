@@ -183,6 +183,8 @@ cd backend && uv run mutmut show <mutant name>                 # one mutant's di
 cd backend && uv run mutmut browse                             # inspect results interactively
 ```
 
+Re-run mutants through `scripts/ci/mutation.sh '<glob>'`, not from `mutmut browse`: only the script gives mutants a throwaway `HOME`, the null keyring and (where `unshare` works) no network, so a mutant that falls back to the default config dir can't reach your real `~/.config/kafka-web` or keyring.
+
 - **Scope** (`[tool.mutmut]` in `backend/pyproject.toml`): `backend/kafka_web/` except the live
   stream, `api/stream.py` and `services/stream.py` (`do_not_mutate`). They are left out to keep a
   local run under 45 minutes: a mutant that breaks the stream leaves its test blocked on a
