@@ -196,7 +196,8 @@ cd backend && uv run mutmut browse                             # inspect results
   test's isolation, so the script gives the mutants a throwaway `HOME` (never
   `~/.config/kafka-web`), keyring's null backend (never the OS keyring) and, where the system
   allows it (`unshare --map-current-user --net`), a network namespace of their own, so no mutant
-  reaches a broker such as the dev stack. GitHub's runners don't allow one, and run no broker.
+  reaches a broker such as the dev stack. Without one the run uses the host network (CI starts
+  no broker).
 - **Baseline (2026-12-06):** 3786 mutants, 3192 killed, 10 timeouts, 584 survived, none without
   tests, score **84.6%** = (killed + timeout + suspicious + segfault) / (those + survived + no
   tests); 34 minutes locally with 2 workers. Each timeout is a mutant that makes a test hang (an

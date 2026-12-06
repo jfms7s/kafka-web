@@ -15,9 +15,9 @@ THRESHOLD="${MUTATION_THRESHOLD:-79}"
 unset KAFKA_WEB_CONFIG_DIR KAFKA_WEB_STATIC_DIR
 mutant_home="$(mktemp -d)"
 trap 'rm -rf "$mutant_home"' EXIT
-# Locally the mutants also get a network namespace of their own (no network, an unused loopback),
-# so none can reach a broker such as the dev stack on localhost:9092. GitHub's runners do not allow
-# one (and run no broker); there the run uses the host network.
+# Where unprivileged user namespaces are allowed, the mutants also get a network namespace of their
+# own (no network, an unused loopback), so none can reach a broker such as the dev stack on
+# localhost:9092. Where they are not, the run uses the host network (CI starts no broker).
 netns=()
 if unshare --map-current-user --net true 2>/dev/null; then
   netns=(unshare --map-current-user --net)
