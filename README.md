@@ -170,12 +170,53 @@ The tests default `DOCKER_HOST` to your user's rootless podman socket,
 disable the Ryuk reaper. Pull the image beforehand (`podman pull apache/kafka:3.9.1`). Unit tests
 need neither Kafka nor a real keyring.
 
+## Mutation testing
+
+[mutmut](https://github.com/boxed/mutmut) 3.10.0 (in the backend's `dev` group) mutates the
+backend except the live stream and runs the unit tests against each mutant. The frontend is not
+mutated.
+
+```bash
+TMPDIR=$HOME/.cache/mutation-tmp bash scripts/ci/mutation.sh  # full run + score check, ~35 min
+bash scripts/ci/mutation.sh 'kafka_web.services.offsets.*'     # only the mutants matching a glob
+cd backend && uv run mutmut show <mutant name>                 # one mutant's diff
+cd backend && uv run mutmut browse                             # inspect results interactively
+```
+
+- **Scope** (`[tool.mutmut]` in `backend/pyproject.toml`): `backend/kafka_web/` except the live
+  stream, `api/stream.py` and `services/stream.py` (`do_not_mutate`). They are left out to keep a
+  local run under 45 minutes: a mutant that breaks the stream leaves its test blocked on a
+  WebSocket receive until mutmut's wall timeout (about 2 minutes each), and a run over the whole
+  package was on course for well over an hour. The entry points stay mutated: `main.py` has no
+  function to mutate, and `openapi_dump.main` is tested.
+- **Tests:** `pytest_add_cli_args_test_selection` runs `tests/unit` only (about 25 s unmutated).
+  They use fake Kafka clients, an in-memory keyring and temporary config directories. The
+  integration suite (`tests/integration`) needs Kafka containers and is left out, so the score is
+  a lower bound: some survivors may be killed by an integration test. A mutant can still undo a
+  test's isolation, so the script gives the mutants a throwaway `HOME` (never
+  `~/.config/kafka-web`), keyring's null backend (never the OS keyring) and, where the system
+  allows it (`unshare --map-current-user --net`), a network namespace of their own, so no mutant
+  reaches a broker such as the dev stack. GitHub's runners don't allow one, and run no broker.
+- **Baseline (2026-12-06):** 3786 mutants, 3192 killed, 10 timeouts, 584 survived, none without
+  tests, score **84.6%** = (killed + timeout + suspicious + segfault) / (those + survived + no
+  tests); 34 minutes locally with 2 workers. Each timeout is a mutant that makes a test hang (an
+  endless loop or a wait nobody ends). Many survivors only change error-message text.
+- **Threshold:** 79 (`MUTATION_THRESHOLD` in `scripts/ci/mutation.sh`); the run fails below it.
+- **CI:** `.github/workflows/mutation.yml`, weekly (`27 4 * * 3`) and on manual dispatch, never on
+  a push or pull request (mutmut has no diff mode) and not a required check. It uploads the
+  `mutation-report` artifact (`mutmut-cicd-stats.json`, `mutmut-results.txt`) for 14 days. Locally
+  the report lands in `backend/reports/mutation/` and the mutated tree in `backend/mutants/`; both
+  are git-ignored.
+- **Equivalent mutants:** when a surviving mutant cannot change behaviour, mark the line with
+  `# pragma: no mutate` and a reason, e.g. `... # pragma: no mutate: <why no test can tell>`
+  (`# pragma: no mutate block` on a `def` skips the whole function).
+
 ## Layout
 
 ```
 backend/    FastAPI app (kafka_web/), tests/{unit,integration}
 frontend/   Vite + React app; API types generated with `npm run gen:api`
 dev/        compose.yaml, gen-certs.sh (local Kafka, certs)
-scripts/    check.sh
+scripts/    check.sh, ci/mutation.sh
 start.sh
 ```
