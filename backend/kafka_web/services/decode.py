@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 from typing import Any, Literal, Protocol
 
 from confluent_kafka import TIMESTAMP_CREATE_TIME, TIMESTAMP_LOG_APPEND_TIME
@@ -13,6 +14,12 @@ TimestampType = Literal["create", "log_append", "none"]
 
 # Well below pydantic's 255-level serialisation limit, which the response envelope also eats into.
 MAX_JSON_DEPTH = 100
+
+# A JSON escape for a UTF-16 surrogate (U+D800-U+DFFF), high or low: the only way text that
+# `json.loads` accepts can yield a string pydantic cannot serialise (a lone surrogate). The text
+# itself never holds a raw surrogate, since it comes from a strict UTF-8 decode. Kept to a literal
+# prefix so the search is a fast scan.
+_SURROGATE = re.compile(r"\\u[dD][89a-fA-F]")
 
 _TIMESTAMP_TYPES: dict[int, TimestampType] = {
     TIMESTAMP_CREATE_TIME: "create",
@@ -83,10 +90,16 @@ def _nesting_depth(value: Any) -> int:
     return deepest
 
 
-def _can_serialise(value: Any) -> bool:
-    """Whether the response can carry `value`: pydantic must be able to write it out."""
+def _can_serialise(value: Any, text: str) -> bool:
+    """Whether the response can carry `value`, parsed from `text`: pydantic must write it out.
+
+    Serialising it to find out is only needed when `text` could hold a lone surrogate; without
+    one, the depth check is enough and the response serialises `value` once, not twice.
+    """
     if _nesting_depth(value) > MAX_JSON_DEPTH:
         return False
+    if not _SURROGATE.search(text):
+        return True
     try:
         to_json(value)
     except ValueError:  # PydanticSerializationError, e.g. a lone surrogate escape (\ud800)
@@ -105,7 +118,7 @@ def _parse_json(text: str) -> tuple[bool, Any]:
         value = json.loads(text, parse_constant=_reject_constant, parse_float=_finite_float)
     except (ValueError, RecursionError):  # JSONDecodeError is a ValueError
         return False, None
-    return (True, value) if _can_serialise(value) else (False, None)
+    return (True, value) if _can_serialise(value, text) else (False, None)
 
 
 def decode_bytes(raw: bytes | str | None) -> Decoded:

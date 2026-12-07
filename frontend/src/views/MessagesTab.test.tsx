@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ToastProvider } from '../components/Toasts'
 import type { Schema } from '../test/api'
 import { mockVirtualLayout } from '../test/layout'
 import { MessagesTab } from './MessagesTab'
@@ -55,18 +56,21 @@ const messages = [
 ] satisfies Schema<'MessageView'>[]
 
 let fetchMock: ReturnType<typeof vi.fn<(request: Request) => Promise<Response>>>
+let view: ReturnType<typeof render>
 
-function setup(respond?: (url: URL) => Response) {
+function setup(respond?: (url: URL, request: Request) => Response | Promise<Response>) {
   fetchMock = vi.fn(async (request: Request) => {
     const url = new URL(request.url)
     if (url.pathname.endsWith('/config')) return Response.json(config)
-    return respond?.(url) ?? Response.json({ messages } satisfies Schema<'MessageListView'>)
+    return (await respond?.(url, request)) ?? Response.json({ messages } satisfies Schema<'MessageListView'>)
   })
   vi.stubGlobal('fetch', fetchMock)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(
+  view = render(
     <QueryClientProvider client={client}>
-      <MessagesTab cluster="dev" topic="orders" />
+      <ToastProvider>
+        <MessagesTab cluster="dev" topic="orders" />
+      </ToastProvider>
     </QueryClientProvider>,
   )
   return userEvent.setup()
@@ -245,15 +249,78 @@ describe('MessagesTab form', () => {
     expect(screen.queryByText(/^start=/)).not.toBeInTheDocument()
   })
 
-  it('shows the API error and keeps the form usable', async () => {
+  it('toasts an API error with no form field and keeps the form usable', async () => {
     const user = setup(() =>
-      Response.json({ code: 'topic_not_found', message: 'Topic gone' }, { status: 404 }),
+      Response.json({ code: 'kafka_unavailable', message: 'Broker down' }, { status: 502 }),
     )
 
     await user.click(screen.getByRole('button', { name: 'Fetch' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Topic gone')
+    const toast = await screen.findByRole('alert')
+    expect(toast).toHaveTextContent('Broker down')
+    expect(toast).toHaveTextContent('kafka_unavailable')
+    expect(screen.getByLabelText('Partition')).not.toHaveAttribute('aria-invalid')
     expect(screen.getByRole('button', { name: 'Fetch' })).toBeEnabled()
+  })
+
+  it('shows a 422 naming a field under that input instead of toasting it', async () => {
+    const user = setup(() =>
+      Response.json(
+        { code: 'validation_failed', message: "Topic 'orders' has no partition 7", field: 'partition' },
+        { status: 422 },
+      ),
+    )
+    await screen.findByRole('option', { name: '1' })
+
+    await user.click(screen.getByRole('button', { name: 'Fetch' }))
+
+    const partition = screen.getByLabelText('Partition')
+    await waitFor(() => expect(partition).toHaveAttribute('aria-invalid', 'true'))
+    expect(partition).toHaveAccessibleDescription("Topic 'orders' has no partition 7")
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Count')).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('clears a field error when the form is fetched again', async () => {
+    let calls = 0
+    const user = setup(() =>
+      calls++ === 0
+        ? Response.json(
+            { code: 'validation_failed', message: 'count: too many', field: 'count' },
+            { status: 422 },
+          )
+        : Response.json({ messages } satisfies Schema<'MessageListView'>),
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Fetch' }))
+    expect(await screen.findByText('count: too many')).toBeInTheDocument()
+    expect(screen.getByLabelText('Count')).toHaveAttribute('aria-invalid', 'true')
+
+    await fetchMessages(user)
+
+    expect(screen.queryByText('count: too many')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Count')).not.toHaveAttribute('aria-invalid')
+  })
+})
+
+describe('MessagesTab request lifetime', () => {
+  it('aborts a pending snapshot when the tab is unmounted', async () => {
+    let pending: Request | undefined
+    const user = setup((_url, request) => {
+      pending = request
+      // Never answers: settles only by being aborted.
+      return new Promise<Response>((_resolve, reject) =>
+        request.signal.addEventListener('abort', () => reject(request.signal.reason)),
+      )
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Fetch' }))
+    await waitFor(() => expect(pending).toBeDefined())
+    expect(pending?.signal.aborted).toBe(false)
+
+    view.unmount()
+
+    expect(pending?.signal.aborted).toBe(true)
   })
 })
 

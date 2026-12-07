@@ -1,5 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { applyFieldError } from '../api/fieldErrors'
+import type { FieldErrors } from '../api/fieldErrors'
 import { useSnapshot } from '../api/hooks/messages'
 import type { MessageView, SnapshotQuery } from '../api/hooks/messages'
 import { useTopicConfig } from '../api/hooks/topics'
@@ -8,6 +10,7 @@ import { Field } from '../components/Field'
 import { MessageTable } from '../components/MessageTable'
 import { StartPositionFields } from '../components/StartPositionFields'
 import { BUTTON, BUTTON_PRIMARY, INPUT } from '../components/styles'
+import { useToast } from '../components/Toasts'
 import { missingStartInput, startParams } from '../lib/startPosition'
 import type { StartForm } from '../lib/startPosition'
 
@@ -26,6 +29,9 @@ const INITIAL: Form = {
   timestamp: '',
   partition: '',
 }
+
+/** The inputs a snapshot error's `field` can name; any other error is toasted. */
+const FORM_FIELDS = ['count', 'timeout', 'offset', 'timestamp', 'partition']
 
 const START_MODES: Record<StartMode, string> = {
   latest: 'latest',
@@ -54,8 +60,14 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
   const [form, setForm] = useState<Form>(INITIAL)
   const [filter, setFilter] = useState('')
   const [exportNote, setExportNote] = useState<string | null>(null)
+  const [errors, setErrors] = useState<FieldErrors>({})
+  const toast = useToast()
   const partitions = useTopicConfig(cluster, topic).data?.partitions
   const snapshot = useSnapshot(cluster, topic)
+  // The pending snapshot's controller: a snapshot can run for over a minute, so leaving the tab
+  // or fetching again cancels it rather than leaving it running.
+  const inFlight = useRef<AbortController | null>(null)
+  useEffect(() => () => inFlight.current?.abort(), [])
 
   const set = <K extends keyof Form>(key: K, value: Form[K]) =>
     setForm((current) => ({ ...current, [key]: value }))
@@ -70,7 +82,21 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
   const missing = missingStartInput(form)
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (missing === null) snapshot.mutate(toQuery(form))
+    if (missing !== null) return
+    setErrors({})
+    inFlight.current?.abort()
+    const controller = new AbortController()
+    inFlight.current = controller
+    snapshot.mutate(
+      { query: toQuery(form), signal: controller.signal },
+      {
+        onError: (failure) => {
+          if (!controller.signal.aborted) {
+            applyFieldError(failure, FORM_FIELDS, setErrors, toast.error)
+          }
+        },
+      },
+    )
   }
 
   const json = () => JSON.stringify(shown ?? [], null, 2)
@@ -97,7 +123,7 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
   return (
     <div className="space-y-4">
       <form onSubmit={submit} className="flex flex-wrap items-end gap-4">
-        <Field label="Count">
+        <Field label="Count" error={errors.count}>
           {(props) => (
             <input
               {...props}
@@ -110,7 +136,7 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
             />
           )}
         </Field>
-        <Field label="Timeout (s)">
+        <Field label="Timeout (s)" error={errors.timeout}>
           {(props) => (
             <input
               {...props}
@@ -128,6 +154,7 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
           onChange={(change) => setForm((current) => ({ ...current, ...change }))}
           modes={START_MODES}
           partitions={partitions}
+          errors={errors}
         />
         <button
           type="submit"
@@ -140,11 +167,6 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
       </form>
 
       {snapshot.isPending && <p className="text-slate-500">Fetching messages…</p>}
-      {snapshot.error && (
-        <p role="alert" className="text-red-700">
-          Could not fetch messages: {snapshot.error.message}
-        </p>
-      )}
 
       <div className="flex flex-wrap items-center gap-3">
         <input
