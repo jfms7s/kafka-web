@@ -7,7 +7,21 @@ case "$mode" in
   *) echo "usage: $0 [dev|prod]" >&2; exit 2 ;;
 esac
 if [[ "$mode" == "prod" ]]; then
-  (cd "$root/frontend" && npm run build)
+  dist_index="$root/frontend/dist/index.html"
+  rebuild=1
+  if [[ "${KAFKA_WEB_REBUILD:-}" != 1 && -f "$dist_index" ]]; then
+    # A find error (an input renamed or removed) counts as stale: rebuild rather than abort.
+    if stale="$(find "$root/frontend/src" "$root/frontend/index.html" "$root/frontend/package.json" \
+      "$root/frontend/package-lock.json" "$root/frontend/vite.config.ts" "$root/frontend"/tsconfig*.json \
+      -newer "$dist_index" -print -quit 2>/dev/null)" && [[ -z "$stale" ]]; then
+      rebuild=0
+    fi
+  fi
+  if ((rebuild)); then
+    (cd "$root/frontend" && npm run build)
+  else
+    echo "frontend build is current, skipping (KAFKA_WEB_REBUILD=1 forces it)"
+  fi
   cd "$root/backend"
   KAFKA_WEB_STATIC_DIR="$root/frontend/dist" exec uv run --locked uvicorn kafka_web.main:app --host 127.0.0.1 --port 8000
 fi

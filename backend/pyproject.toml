@@ -6,7 +6,7 @@ description = "Local web UI for Apache Kafka"
 # CI covers 3.12 only, and .python-version stays on 3.12.
 requires-python = ">=3.12,<3.14"
 dependencies = [
-    "confluent-kafka>=2.6",
+    "confluent-kafka>=2.15",
     "cryptography>=50.0.2",
     "fastapi>=0.142.2",
     "keyring>=25.7.0",
