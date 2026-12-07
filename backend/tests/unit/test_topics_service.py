@@ -5,6 +5,7 @@ from confluent_kafka import KafkaError, KafkaException
 from confluent_kafka.admin import ConfigResource, ResourceType
 
 from kafka_web.errors import BrokerError, KafkaTimeout, NotFound
+from kafka_web.services import topics
 from kafka_web.services.topics import (
     ConfigEntryView,
     PartitionDetail,
@@ -68,6 +69,39 @@ def test_describe_topic_partitions_sorted_and_rf_from_first_partition() -> None:
     ]
     # The brokers must never be asked about one topic by name: that can auto-create it.
     assert admin.list_topics_calls == [{"topic": None, "timeout": 10.0}]
+
+
+def test_describe_topic_and_list_topics_share_one_replication_factor_helper(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    meta = orders_meta()
+    admin = FakeTopicAdmin({"orders": meta}, {"orders": {}})
+    seen: list[dict] = []
+
+    def spy(partitions: dict) -> int:
+        seen.append(partitions)
+        return 7
+
+    monkeypatch.setattr(topics, "_replication_factor", spy)
+
+    assert describe_topic(admin, "orders").replication_factor == 7
+    assert seen == [meta.partitions]
+
+
+def test_describe_topic_reports_a_partition_metadata_error_by_name() -> None:
+    error = KafkaError(KafkaError.LEADER_NOT_AVAILABLE)
+    meta = topic_meta(
+        "orders",
+        [partition(0, 1, [1, 2], [1, 2]), partition(1, -1, [2, 1], [], error=error)],
+    )
+    admin = FakeTopicAdmin({"orders": meta}, {"orders": {}})
+
+    partitions = describe_topic(admin, "orders").partitions
+
+    assert partitions == [
+        PartitionDetail(0, 1, [1, 2], [1, 2], error=None),
+        PartitionDetail(1, -1, [2, 1], [], error="LEADER_NOT_AVAILABLE"),
+    ]
 
 
 def test_describe_topic_entries_non_default_first_then_by_name() -> None:

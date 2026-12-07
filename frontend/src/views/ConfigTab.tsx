@@ -21,6 +21,7 @@ export function ConfigTab({ cluster, topic }: { cluster: string; topic: string }
   if (error) return <p className="text-red-700">Could not load configuration: {error.message}</p>
 
   const count = data.partitions.length
+  const anyPartitionError = data.partitions.some((p) => p.error)
   const entries = [...data.entries].sort(byTopicFirst)
   return (
     <div className="space-y-8">
@@ -36,6 +37,7 @@ export function ConfigTab({ cluster, topic }: { cluster: string; topic: string }
               <th className={TH}>Leader</th>
               <th className={TH}>Replicas</th>
               <th className={TH}>ISR</th>
+              {anyPartitionError && <th className={TH}>Error</th>}
             </tr>
           </thead>
           <tbody>
@@ -51,6 +53,11 @@ export function ConfigTab({ cluster, topic }: { cluster: string; topic: string }
                 </td>
                 <td className="px-3 py-2">{p.replicas.join(', ')}</td>
                 <td className="px-3 py-2">{p.isr.join(', ')}</td>
+                {anyPartitionError && (
+                  <td className="px-3 py-2">
+                    {p.error ? <span className="font-mono font-medium text-red-700">{p.error}</span> : '—'}
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>

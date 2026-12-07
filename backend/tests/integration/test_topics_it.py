@@ -47,6 +47,7 @@ def test_config_humanizes_and_flags_non_default(
     assert body["replication_factor"] == 1
     assert [p["id"] for p in body["partitions"]] == [0, 1, 2]
     assert all(p["leader"] >= 0 and p["isr"] and p["replicas"] for p in body["partitions"])
+    assert all(p["error"] is None for p in body["partitions"])
     entries = {e["name"]: e for e in body["entries"]}
     retention = entries["retention.ms"]
     assert retention["display_value"] == "1h"

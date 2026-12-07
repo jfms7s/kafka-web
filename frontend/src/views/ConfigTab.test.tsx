@@ -130,6 +130,31 @@ describe('ConfigTab', () => {
     expect(screen.queryByText('-1')).not.toBeInTheDocument()
   })
 
+  it('flags a partition whose metadata has an error, by name', async () => {
+    const failed = {
+      id: 2,
+      leader: -1,
+      replicas: [3, 1, 2],
+      isr: [],
+      error: 'LEADER_NOT_AVAILABLE',
+    } satisfies Schema<'PartitionView'>
+    setup(() => Response.json({ ...config, partitions: [...config.partitions, failed] }))
+
+    const cell = await screen.findByText('LEADER_NOT_AVAILABLE')
+    expect(screen.getByRole('columnheader', { name: 'Error' })).toBeInTheDocument()
+    expect(within(cell.closest('tr')!).getAllByRole('cell')[0]).toHaveTextContent('2')
+    expect(cell).toHaveClass('text-red-700')
+    const healthy = screen.getByRole('cell', { name: '2, 3' }).closest('tr')!
+    expect(within(healthy).getAllByRole('cell')[4]).toHaveTextContent('—')
+  })
+
+  it('leaves out the error column when no partition has an error', async () => {
+    setup()
+    await screen.findByText('retention.ms')
+
+    expect(screen.queryByRole('columnheader', { name: 'Error' })).not.toBeInTheDocument()
+  })
+
   it('shows the API error message', async () => {
     setup(() => Response.json({ code: 'topic_not_found', message: 'gone' }, { status: 404 }))
 

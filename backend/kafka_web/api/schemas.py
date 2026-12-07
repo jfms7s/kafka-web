@@ -64,9 +64,10 @@ class PartitionView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    leader: int
+    leader: int  # -1 when the partition has no leader
     replicas: list[int]
     isr: list[int]
+    error: str | None = None  # KafkaError name, e.g. LEADER_NOT_AVAILABLE
 
 
 class ConfigEntryItem(BaseModel):
