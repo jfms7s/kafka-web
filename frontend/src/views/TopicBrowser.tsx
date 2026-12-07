@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router'
-import { topicPath, useTopics } from '../api/hooks/topics'
+import { topicsPath, useTopics } from '../api/hooks/topics'
 import { BUTTON, TABLE, TH } from '../components/styles'
 
 export function TopicBrowser() {
@@ -60,7 +60,7 @@ export function TopicBrowser() {
             {visible.map((topic) => (
               <tr key={topic.name} className="border-t border-slate-100 hover:bg-slate-50">
                 <td className="px-3 py-2">
-                  <Link to={topicPath(cluster, topic.name)} className="font-mono text-slate-900 underline-offset-2 hover:underline">
+                  <Link to={topicsPath(cluster, topic.name)} className="font-mono text-slate-900 underline-offset-2 hover:underline">
                     {topic.name}
                   </Link>
                   {topic.internal && (

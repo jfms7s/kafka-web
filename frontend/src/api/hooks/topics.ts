@@ -9,7 +9,7 @@ export type ConfigEntry = components['schemas']['ConfigEntryItem']
 export type PartitionDetail = components['schemas']['PartitionView']
 
 /** Topic names are `[a-zA-Z0-9._-]`, but encode anyway: the name goes into a URL path segment. */
-export const topicPath = (cluster: string, topic?: string) =>
+export const topicsPath = (cluster: string, topic?: string) =>
   `/c/${encodeURIComponent(cluster)}/topics${topic === undefined ? '' : `/${encodeURIComponent(topic)}`}`
 
 export const topicsKey = (cluster: string) => [...clustersKey, cluster, 'topics'] as const

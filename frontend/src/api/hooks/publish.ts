@@ -10,6 +10,12 @@ export type RowResult = components['schemas']['RowResultView']
 /** The server refuses bulk files over this (backend `api/messages.py`). */
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
+/** The server refuses bulk files with more rows than this (backend `services/publish.py`). */
+export const MAX_BULK_ROWS = 100_000
+
+/** `10485760` as `10 MB` (binary megabytes, as the server counts them). */
+export const formatMegabytes = (bytes: number) => `${bytes / (1024 * 1024)} MB`
+
 export interface BulkUpload {
   file: File
   /** The topic name, typed by the user in the confirmation dialog. */

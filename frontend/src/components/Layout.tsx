@@ -1,4 +1,6 @@
 import { NavLink, Outlet, useMatch } from 'react-router'
+import { groupsPath } from '../api/hooks/groups'
+import { topicsPath } from '../api/hooks/topics'
 import { Header } from './Header'
 
 const NAV_LINK = ({ isActive }: { isActive: boolean }) =>
@@ -13,10 +15,10 @@ export function Layout() {
         {cluster && (
           <nav aria-label="Cluster" className="w-44 shrink-0 space-y-1">
             <p className="px-3 pb-1 font-mono text-xs text-slate-500">{cluster}</p>
-            <NavLink to={`/c/${cluster}/topics`} className={NAV_LINK}>
+            <NavLink to={topicsPath(cluster)} className={NAV_LINK}>
               Topics
             </NavLink>
-            <NavLink to={`/c/${cluster}/groups`} className={NAV_LINK}>
+            <NavLink to={groupsPath(cluster)} className={NAV_LINK}>
               Consumer Groups
             </NavLink>
           </nav>
