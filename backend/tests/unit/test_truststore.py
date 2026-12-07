@@ -38,6 +38,16 @@ def pem(cert: x509.Certificate) -> bytes:
     return cert.public_bytes(serialization.Encoding.PEM)
 
 
+# OpenSSL X509_CERT_AUX for `-addtrust serverAuth`: SEQUENCE { SEQUENCE { OID serverAuth } }
+_TRUST_AUX_SERVER_AUTH = bytes.fromhex("300c300a06082b06010505070301")
+
+
+def trusted_pem(cert: x509.Certificate) -> bytes:
+    """An OpenSSL `TRUSTED CERTIFICATE` block (`openssl x509 -trustout`): DER cert + trust aux."""
+    body = base64.encodebytes(der(cert) + _TRUST_AUX_SERVER_AUTH)
+    return b"-----BEGIN TRUSTED CERTIFICATE-----\n" + body + b"-----END TRUSTED CERTIFICATE-----\n"
+
+
 def test_jks_with_password(certs):
     out = truststore_to_pem(make_jks([certs.ca_cert], "changeit"), "changeit")
 
@@ -181,6 +191,17 @@ def test_pem_passthrough_normalized(certs):
     assert "\r" not in out
 
 
+@pytest.mark.parametrize("trusted_first", [False, True], ids=["plain-first", "trusted-first"])
+def test_pem_mixing_plain_and_trusted_certificates_keeps_the_plain_one(certs, trusted_first):
+    blocks = [pem(certs.ca_cert), trusted_pem(certs.leaf_cert)]
+    if trusted_first:
+        blocks.reverse()
+
+    out = truststore_to_pem(b"".join(blocks), None)
+
+    assert pem_fingerprints(out) == fingerprints([certs.ca_cert])
+
+
 def test_pem_with_no_certificates():
     with pytest.raises(TruststoreError) as exc:
         truststore_to_pem(b"-----BEGIN FOO-----\n-----END FOO-----\n", None)
@@ -245,6 +266,37 @@ def test_b64_with_newlines_ok(certs):
     assert pem_fingerprints(out) == fingerprints([certs.ca_cert])
 
 
+@pytest.mark.parametrize("b64", ["", "  \n\t \r\n"], ids=["empty", "whitespace"])
+def test_b64_empty_is_truststore_empty(b64):
+    with pytest.raises(TruststoreError) as exc:
+        truststore_b64_to_pem(b64, None)
+
+    assert exc.value.code == "truststore_empty"
+    assert exc.value.message == "Truststore is empty"
+    assert exc.value.field == "truststore"
+
+
+@pytest.mark.parametrize("data", [b"", b" \r\n\t"], ids=["empty", "whitespace"])
+def test_empty_bytes_are_truststore_empty(data):
+    with pytest.raises(TruststoreError) as exc:
+        truststore_to_pem(data, None)
+
+    assert exc.value.code == "truststore_empty"
+    assert exc.value.message == "Truststore is empty"
+
+
+def test_b64_url_safe_alphabet_is_invalid_base64(certs):
+    # Pinned: the API takes standard base64 (README); "-" and "_" are refused, not translated.
+    data = make_jks([certs.ca_cert, certs.leaf_cert], "changeit")
+    url_safe = base64.urlsafe_b64encode(data).decode()
+    assert "-" in url_safe or "_" in url_safe
+
+    with pytest.raises(TruststoreError) as exc:
+        truststore_b64_to_pem(url_safe, "changeit")
+
+    assert exc.value.code == "truststore_invalid_base64"
+
+
 def test_summarize_pem(certs):
     out = truststore_to_pem(der(certs.ca_cert), None)
 
@@ -270,6 +322,56 @@ def test_error_message_never_contains_password(certs):
 
         assert secret not in str(exc.value)
         assert secret not in exc.value.message
+
+
+_LEAKY_SECRET = "s3cr3t-xyz"
+
+
+def _raise(exc: BaseException):
+    def raiser(*args, **kwargs):
+        raise exc
+
+    return raiser
+
+
+@pytest.mark.parametrize(
+    ("target", "attr", "exc", "data"),
+    [
+        (jks.KeyStore, "loads", ValueError(f"bad entry {_LEAKY_SECRET}"), b"\xfe\xed\xfe\xed"),
+        (
+            jks.KeyStore,
+            "loads",
+            jks.KeystoreSignatureException(f"hash mismatch for {_LEAKY_SECRET}"),
+            b"\xce\xce\xce\xce",
+        ),
+        (pkcs12, "load_pkcs12", ValueError(f"bad password {_LEAKY_SECRET}"), b"\x30\x03abc"),
+        (pkcs12, "load_pkcs12", ValueError(f"not pkcs12 {_LEAKY_SECRET}"), b"\x30\x03abc"),
+        (pkcs12, "load_pkcs12", UnsupportedAlgorithm(f"RC2 {_LEAKY_SECRET}"), b"\x30\x03abc"),
+        (
+            x509,
+            "load_pem_x509_certificates",
+            ValueError(f"bad PEM {_LEAKY_SECRET}"),
+            b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        ),
+    ],
+    ids=["jks-corrupt", "jceks-signature", "pkcs12-password", "der-fallback", "pkcs12-rc2", "pem"],
+)
+def test_library_exception_text_never_reaches_the_message(monkeypatch, target, attr, exc, data):
+    # The libraries' own messages could echo the password or store contents; every handler must
+    # replace them with a constant message (the original stays only as __cause__).
+    monkeypatch.setattr(target, attr, _raise(exc))
+    if target is pkcs12:  # the DER-certificate fallback must not echo its error either
+        monkeypatch.setattr(
+            x509, "load_der_x509_certificate", _raise(ValueError(f"bad DER {_LEAKY_SECRET}"))
+        )
+
+    with pytest.raises(TruststoreError) as raised:
+        truststore_to_pem(data, _LEAKY_SECRET)
+
+    cause = raised.value.__cause__
+    assert exc in (cause, cause.__context__)  # the patched library call was reached
+    assert _LEAKY_SECRET not in str(raised.value)
+    assert _LEAKY_SECRET not in raised.value.message
 
 
 def test_b64_non_ascii_is_invalid_base64():
@@ -319,9 +421,23 @@ def test_every_single_byte_corruption_of_a_jks_is_a_truststore_error(certs):
                 pytest.fail(f"corruption at {pos} (password={password!r}) leaked {exc!r}")
 
 
+# Made with OpenSSL 3.5: `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes
+# -subj "/CN=RC2 Test CA" -days 36500 -out c.pem` then `openssl pkcs12 -export -legacy
+# -certpbe PBE-SHA1-RC2-40 -nokeys -in c.pem -passout pass:changeit`; cryptography can't write RC2.
+_RC2_PKCS12 = Path(__file__).resolve().parents[1] / "fixtures" / "truststore-rc2-40.p12"
+
+
+def test_pkcs12_with_legacy_rc2_encryption_converts():
+    # The cryptography wheels load OpenSSL's legacy provider, so an RC2-40 PKCS12 from an old
+    # Java keytool is readable as is.
+    out = truststore_to_pem(_RC2_PKCS12.read_bytes(), "changeit")
+
+    assert [s.subject for s in summarize_pem(out)] == ["CN=RC2 Test CA"]
+
+
 def test_pkcs12_with_unsupported_legacy_encryption(monkeypatch):
-    # Older Java keytool writes RC2-40 PKCS12; OpenSSL 3 rejects it unless the legacy provider is
-    # loaded. Simulated here because a real RC2 file cannot be produced with the installed tools.
+    # Guards the UnsupportedAlgorithm handler, simulated: no installed build raises it for the RC2
+    # fixture (with CRYPTOGRAPHY_OPENSSL_NO_LEGACY=1, cryptography 50 raises ValueError instead).
     def raise_unsupported(*args, **kwargs):
         raise UnsupportedAlgorithm("RC2 is disabled")
 
@@ -335,12 +451,13 @@ def test_pkcs12_with_unsupported_legacy_encryption(monkeypatch):
     assert exc.value.field == "truststore"
 
 
-def test_pem_with_only_trusted_certificate_block_is_empty():
-    # cryptography cannot parse OpenSSL's "TRUSTED CERTIFICATE" blocks, so they do not count.
+def test_pem_with_only_trusted_certificate_blocks_says_how_to_fix_it(certs):
+    # cryptography cannot parse OpenSSL's "TRUSTED CERTIFICATE" blocks, so they do not count; the
+    # message must name the format and the re-export, not read as if the file were empty.
     with pytest.raises(TruststoreError) as exc:
-        truststore_to_pem(
-            b"-----BEGIN TRUSTED CERTIFICATE-----\nAAAA\n-----END TRUSTED CERTIFICATE-----\n",
-            None,
-        )
+        truststore_to_pem(trusted_pem(certs.ca_cert) + trusted_pem(certs.leaf_cert), None)
 
     assert exc.value.code == "truststore_empty"
+    assert exc.value.field == "truststore"
+    assert "TRUSTED CERTIFICATE" in exc.value.message
+    assert "openssl x509" in exc.value.message

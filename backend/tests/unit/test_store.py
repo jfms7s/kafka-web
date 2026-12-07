@@ -1,4 +1,5 @@
 import base64
+import errno
 import stat
 from pathlib import Path
 
@@ -360,6 +361,115 @@ def test_update_failing_validation_changes_nothing(
         )
     assert yaml_text(root) == yaml_before
     assert (root / "truststores" / "stg-eu.pem").read_text() == pem_before
+    assert memory_keyring.data == {("kafka-web", "stg-eu:sasl_password"): SASL_SECRET}
+
+
+def fail_yaml_writes(monkeypatch, store: ClusterStore) -> None:
+    def disk_full(clusters):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(store, "_write_yaml", disk_full)
+
+
+def test_update_yaml_failure_restores_previous_pem_and_secret(
+    store: ClusterStore, root: Path, certs: CertBundle, memory_keyring: MemoryKeyring, monkeypatch
+):
+    store.create(sasl_ssl(certs))
+    yaml_before = yaml_text(root)
+    pem_before = (root / "truststores" / "stg-eu.pem").read_text()
+    fail_yaml_writes(monkeypatch, store)
+
+    with pytest.raises(OSError, match="No space left"):
+        store.update(
+            "stg-eu",
+            sasl_ssl(certs, sasl_password="new", truststore_base64=jks_b64(certs, leaf=True)),
+        )
+
+    assert yaml_text(root) == yaml_before
+    assert (root / "truststores" / "stg-eu.pem").read_text() == pem_before
+    assert mode(root / "truststores" / "stg-eu.pem") == 0o600
+    assert memory_keyring.data == {("kafka-web", "stg-eu:sasl_password"): SASL_SECRET}
+
+
+def test_update_yaml_failure_removes_a_new_pem_and_secret(
+    store: ClusterStore, root: Path, certs: CertBundle, memory_keyring: MemoryKeyring, monkeypatch
+):
+    store.create(plaintext("stg-eu"))
+    yaml_before = yaml_text(root)
+    fail_yaml_writes(monkeypatch, store)
+
+    with pytest.raises(OSError, match="No space left"):
+        store.update("stg-eu", sasl_ssl(certs))
+
+    assert yaml_text(root) == yaml_before
+    assert not (root / "truststores" / "stg-eu.pem").exists()
+    assert memory_keyring.data == {}  # no secret left that no YAML entry points to
+
+
+def test_update_failed_rollback_keeps_the_original_error(
+    store: ClusterStore, root: Path, certs: CertBundle, memory_keyring: MemoryKeyring, monkeypatch
+):
+    store.create(plaintext("stg-eu"))
+    fail_yaml_writes(monkeypatch, store)
+
+    def keyring_gone(self, cluster, field="sasl_password"):
+        raise KeyringUnavailable("keyring went away")
+
+    monkeypatch.setattr(SecretStore, "delete", keyring_gone)
+
+    with pytest.raises(OSError, match="No space left"):
+        store.update("stg-eu", sasl_ssl(certs))
+
+    assert not (root / "truststores" / "stg-eu.pem").exists()
+
+
+def make_pem_unreadable(monkeypatch, pem_path: Path) -> None:
+    # A PermissionError from the read rather than chmod 000, so this also holds when run as root.
+    real_read_bytes = Path.read_bytes
+
+    def denied(self):
+        if self == pem_path:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+
+
+@pytest.mark.parametrize("failing_write", ["pem", "yaml"])
+def test_update_refuses_to_replace_an_unreadable_pem(
+    store: ClusterStore,
+    root: Path,
+    certs: CertBundle,
+    memory_keyring: MemoryKeyring,
+    monkeypatch,
+    failing_write: str,
+):
+    # A rollback could not restore an old PEM it cannot read, so nothing may be written at all.
+    store.create(sasl_ssl(certs))
+    pem_path = root / "truststores" / "stg-eu.pem"
+    yaml_before = yaml_text(root)
+    pem_before = pem_path.read_bytes()
+    make_pem_unreadable(monkeypatch, pem_path)
+    if failing_write == "pem":
+
+        def disk_full(name, pem):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(store, "_write_pem", disk_full)
+    else:
+        fail_yaml_writes(monkeypatch, store)
+
+    with pytest.raises(ConfigFileInvalid) as exc:
+        store.update(
+            "stg-eu",
+            sasl_ssl(certs, sasl_password="new", truststore_base64=jks_b64(certs, leaf=True)),
+        )
+
+    assert exc.value.code == "config_file_invalid"
+    assert "truststores/stg-eu.pem" in exc.value.message
+    monkeypatch.undo()
+    assert yaml_text(root) == yaml_before
+    assert pem_path.read_bytes() == pem_before
     assert memory_keyring.data == {("kafka-web", "stg-eu:sasl_password"): SASL_SECRET}
 
 
@@ -726,3 +836,66 @@ def test_existing_loose_dirs_are_tightened_to_0700(
     store.create(sasl_ssl(certs))
     assert mode(root) == 0o700
     assert mode(root / "truststores") == 0o700
+
+
+def test_config_dir_owned_by_someone_else_is_config_file_invalid(
+    store: ClusterStore, root: Path, monkeypatch
+):
+    root.mkdir()
+    real_chmod = Path.chmod
+
+    def not_owner(self, mode, **kw):
+        if self == root:
+            raise PermissionError(1, "Operation not permitted", str(self))
+        return real_chmod(self, mode, **kw)
+
+    monkeypatch.setattr(Path, "chmod", not_owner)
+
+    with pytest.raises(ConfigFileInvalid) as exc:
+        store.create(plaintext())
+
+    assert exc.value.code == "config_file_invalid"
+    assert str(root) in exc.value.message
+    assert "KAFKA_WEB_CONFIG_DIR" in exc.value.message
+    assert not (root / "clusters.yaml").exists()
+
+
+def test_config_dir_that_cannot_be_created_says_so(store: ClusterStore, root: Path, monkeypatch):
+    # The parent is not writable: mkdir fails, and the message must not blame the 0700 chmod.
+    def parent_not_writable(self, mode=0o777, parents=False, exist_ok=False):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "mkdir", parent_not_writable)
+
+    with pytest.raises(ConfigFileInvalid) as exc:
+        store.create(plaintext())
+
+    assert exc.value.code == "config_file_invalid"
+    assert str(root) in exc.value.message
+    assert "cannot be created" in exc.value.message
+    assert "permission denied" in exc.value.message
+    assert "0700" not in exc.value.message
+    assert "KAFKA_WEB_CONFIG_DIR" in exc.value.message
+
+
+@pytest.mark.parametrize("failing_call", ["mkdir", "chmod"])
+def test_config_dir_on_a_read_only_filesystem_is_config_file_invalid(
+    store: ClusterStore, root: Path, monkeypatch, failing_call: str
+):
+    root.mkdir()
+    real = getattr(Path, failing_call)
+
+    def read_only(self, *args, **kw):
+        if self == root:
+            raise OSError(errno.EROFS, "Read-only file system", str(self))
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(Path, failing_call, read_only)
+
+    with pytest.raises(ConfigFileInvalid) as exc:
+        store.create(plaintext())
+
+    assert exc.value.code == "config_file_invalid"
+    assert str(root) in exc.value.message
+    assert "read-only file system" in exc.value.message
+    assert "KAFKA_WEB_CONFIG_DIR" in exc.value.message
