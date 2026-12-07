@@ -121,7 +121,7 @@ class BoundedDropQueue[T]:
         self,
         maxsize: int = QUEUE_SIZE,
         max_bytes: int = QUEUE_MAX_BYTES,
-        size_of: Callable[[T], int] = message_size,  # type: ignore[assignment]
+        size_of: Callable[[T], int] = message_size,
     ):
         self._items: deque[tuple[T, int]] = deque()
         self._maxsize = maxsize
@@ -185,9 +185,6 @@ class StreamWorker(threading.Thread):
             return
         try:
             if self._assign(consumer):
-                # Setup reached the brokers, so an error reported meanwhile (a transient hiccup
-                # during the setup calls) is stale; a real failure reports again during `poll`.
-                self._client_error = None
                 self._poll(consumer)
         except _Stopped:
             pass
@@ -241,6 +238,14 @@ class StreamWorker(threading.Thread):
         if self.stop_event.is_set():
             return False
         tps = [TopicPartition(topic, p, offset) for p, offset in starts.items()]
+        # librdkafka only calls `error_cb` while serving `poll`, never inside the setup calls
+        # above, so an error from a hiccup during setup is still queued. Serve it now and drop
+        # it: setup reached the brokers, so it is stale (a real failure reports again during
+        # the real polls). Nothing is assigned yet, so this poll cannot return a message and
+        # its result is ignored. Errors queued during `assign()` itself are not covered: they
+        # surface on the first real poll and go through `_confirm_client_error` like any other.
+        call_with_timeout(lambda: consumer.poll(0))
+        self._client_error = None
         call_with_timeout(lambda: consumer.assign(tps))
         return True
 

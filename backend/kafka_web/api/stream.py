@@ -1,7 +1,7 @@
 """Live stream WebSocket (spec §4): bridges a live-stream worker thread to the browser.
 
-Frames sent: `{"type": "messages", "items": [...]}` (at most 100 per frame and about 4 MiB of
-JSON, unless one message alone is bigger; flushed at least every 100 ms), `{"type": "dropped",
+Frames sent: `{"type": "messages", "items": [...]}` (at most 100 per frame and about 4 Mi characters
+of JSON, unless one message alone is bigger; flushed at least every 100 ms), `{"type": "dropped",
 "count": n}` (the bounded queue overflowed, by count or by bytes), `{"type": "error", "code",
 "message"[, "field"]}` then close, and `{"type": "closed", "reason": "cluster_changed"}` then close
 1001 when the cluster is edited, deleted or disconnected. The client may send the text `"stop"`;
@@ -42,10 +42,12 @@ logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 100
 FLUSH_INTERVAL_S = 0.1
-# A message frame is closed once its JSON passes this size (a single message bigger than it goes
-# alone). Building one frame blocks a thread for time proportional to its size (~1 s for 291 MB)
-# and the event loop sends it whole; 4 MiB keeps both small and costs nothing on normal topics.
-FRAME_MAX_BYTES = 4 * 1024 * 1024
+# A message frame is closed once its JSON passes this many characters (a single message bigger than
+# it goes alone). Characters, not UTF-8 bytes: non-ASCII is not escaped, so a frame can reach about
+# 4x this on the wire (~16 MiB). Building one frame blocks a thread for time proportional to its
+# size (~1 s for 291 MB) and the event loop sends it whole; this keeps both small and costs nothing
+# on normal topics.
+FRAME_MAX_CHARS = 4 * 1024 * 1024
 # The worker needs at most WORST_CASE_STOP_S to notice the stop; the margin covers closing the
 # consumer and thread scheduling.
 JOIN_TIMEOUT_S = WORST_CASE_STOP_S + 1.0
@@ -109,7 +111,7 @@ def encode_batch(queue: BoundedDropQueue[Message], max_items: int = BATCH_SIZE) 
     size = 0
     for msg in raw:
         item = to_message_view(msg).model_dump_json()
-        if items and size + len(item) > FRAME_MAX_BYTES:
+        if items and size + len(item) > FRAME_MAX_CHARS:
             frames.append(_messages_frame(items))
             items, size = [], 0
         items.append(item)

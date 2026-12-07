@@ -290,6 +290,9 @@ class LiveFakeConsumer(FakeConsumer):
 
     `feed(...)` hands items to the next polls: messages, per-message error events, exceptions to
     raise, or `ErrorEvent`s, which are passed to the configured `error_cb` (the poll returns None).
+    Like librdkafka, errors are only ever delivered from inside `poll`: `queue_error` (or the
+    `setup_errors` option, queued by the first metadata call) holds one until the next poll, and
+    a poll before `assign` serves those and returns None (no partition, so no message).
     `assigned_event` / `closed_event` let a test wait for the worker instead of sleeping.
     """
 
@@ -299,9 +302,12 @@ class LiveFakeConsumer(FakeConsumer):
         *,
         hanging_metadata_calls: int = 0,
         failing_metadata_calls: int = 0,
+        setup_errors: list[Any] | None = None,
         **kwargs: Any,
     ):
         super().__init__(conf, clock=FakeClock(), **kwargs)
+        self._pending_errors: list[Any] = []
+        self._setup_errors = list(setup_errors or [])  # queued by the first metadata call
         # A paused broker: these many metadata calls block for their whole timeout, then time out.
         self.hanging_metadata_calls = hanging_metadata_calls
         # An unreachable one: these many metadata calls fail at once.
@@ -311,6 +317,10 @@ class LiveFakeConsumer(FakeConsumer):
         self.assigned_event = threading.Event()
         self.closed_event = threading.Event()
 
+    def queue_error(self, err: Any) -> None:
+        """Queue a client error for the next `poll` to hand to `error_cb`, as librdkafka does."""
+        self._pending_errors.append(err)
+
     def feed(self, *items: Any) -> None:
         for item in items:
             self._inbox.put(item)
@@ -319,6 +329,9 @@ class LiveFakeConsumer(FakeConsumer):
         from confluent_kafka import KafkaError, KafkaException
 
         self.metadata_call_times.append(time.monotonic())
+        for err in self._setup_errors:
+            self.queue_error(err)
+        self._setup_errors = []
         if self.hanging_metadata_calls > 0:
             self.hanging_metadata_calls -= 1
             self.metadata_timeouts.append(timeout)
@@ -338,6 +351,10 @@ class LiveFakeConsumer(FakeConsumer):
         self.calls.append("poll")
         assert timeout is not None
         self.poll_timeouts.append(timeout)
+        while self._pending_errors:
+            self.conf["error_cb"](self._pending_errors.pop(0))
+        if self.assigned is None:
+            return None  # nothing assigned: no message can arrive yet
         try:
             item = self._inbox.get(timeout=timeout)
         except queue.Empty:

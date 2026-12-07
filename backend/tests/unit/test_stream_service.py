@@ -292,7 +292,10 @@ def test_polls_use_the_poll_interval() -> None:
     stopped(worker, stop)
 
     assert consumer.poll_timeouts
-    assert set(consumer.poll_timeouts) == {POLL_S}
+    # One poll(0) before assign serves the errors queued during setup; the rest use the interval.
+    assert consumer.poll_timeouts[0] == 0
+    assert set(consumer.poll_timeouts[1:]) == {POLL_S}
+    assert consumer.calls.index("poll") < consumer.calls.index("assign")
 
 
 def test_stop_event_ends_the_loop_within_one_poll_interval_and_closes_consumer() -> None:
@@ -455,18 +458,8 @@ def test_transient_all_brokers_down_does_not_end_the_stream() -> None:
 def test_client_error_reported_during_setup_does_not_end_a_stream_whose_setup_succeeded() -> None:
     """A fatal-looking error_cb report during the setup calls is stale once setup went through."""
 
-    class HiccupConsumer(LiveFakeConsumer):
-        def list_topics(self, topic=None, timeout=None):
-            self.conf["error_cb"](KafkaError(KafkaError.SASL_AUTHENTICATION_FAILED))
-            return super().list_topics(topic, timeout)
-
-    class HiccupConsumers(LiveConsumers):
-        def __call__(self, conf: dict[str, Any]) -> LiveFakeConsumer:
-            consumer = HiccupConsumer(conf)
-            self.created.append(consumer)
-            return consumer
-
-    consumers = HiccupConsumers()
+    # Queued during the setup calls, served only by a poll, as librdkafka does.
+    consumers = LiveConsumers(setup_errors=[KafkaError(KafkaError.SASL_AUTHENTICATION_FAILED)])
     worker, queue, stop = start_worker(consumers)
     consumer = started(consumers)
     consumer.feed(FakeMessage(offset=5))

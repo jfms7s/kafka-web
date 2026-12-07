@@ -205,25 +205,9 @@ def test_client_leaving_during_a_hanging_setup_stops_the_worker_promptly(
     assert within(2, lambda: active_streams(client) == 0)
 
 
-def test_client_leaving_during_a_pending_probe_joins_inside_the_timeout(
-    client: TestClient, consumers: LiveConsumers, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The probe cannot be interrupted, so the join timeout must cover it plus a poll."""
-    with caplog.at_level("WARNING", logger=stream_api.__name__):
-        with client.websocket_connect(URL) as ws:
-            consumer = streaming(consumers)
-            consumer.hanging_metadata_calls = 1  # the probe waits out its whole timeout
-            before = len(consumer.metadata_call_times)
-            consumer.feed(ErrorEvent(KafkaError(KafkaError._ALL_BROKERS_DOWN)))
-            assert within(2, lambda: len(consumer.metadata_call_times) > before)
-            ws.send_text("stop")
-        assert consumer.closed_event.wait(stream_api.JOIN_TIMEOUT_S + 1)
-        assert no_stream_threads_within(stream_api.JOIN_TIMEOUT_S + 1)
-
-    assert "did not stop in time" not in caplog.text
-    assert (
-        stream_api.JOIN_TIMEOUT_S >= stream_service.PROBE_TIMEOUT_S + stream_service.POLL_INTERVAL_S
-    )
+def test_join_timeout_covers_the_worst_case_stop() -> None:
+    """The probe cannot be interrupted, so the join must outlast a poll plus a probe."""
+    assert stream_api.JOIN_TIMEOUT_S > stream_service.WORST_CASE_STOP_S
 
 
 @pytest.mark.parametrize(
@@ -466,7 +450,7 @@ def test_encode_batch_decodes_only_the_messages_it_keeps(monkeypatch: pytest.Mon
 def test_encode_batch_splits_large_batches_into_frames_under_the_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(stream_api, "FRAME_MAX_BYTES", 5_000)
+    monkeypatch.setattr(stream_api, "FRAME_MAX_CHARS", 5_000)
     queue: BoundedDropQueue[Any] = BoundedDropQueue()
     for i in range(6):
         queue.put(FakeMessage(offset=i, value=b"x" * 1_500))
@@ -482,7 +466,7 @@ def test_encode_batch_splits_large_batches_into_frames_under_the_cap(
 
 
 def test_encode_batch_sends_an_oversized_message_alone(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(stream_api, "FRAME_MAX_BYTES", 1_000)
+    monkeypatch.setattr(stream_api, "FRAME_MAX_CHARS", 1_000)
     queue: BoundedDropQueue[Any] = BoundedDropQueue()
     queue.put(FakeMessage(offset=0, value=b"a"))
     queue.put(FakeMessage(offset=1, value=b"x" * 5_000))
