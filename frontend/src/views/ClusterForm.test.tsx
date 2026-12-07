@@ -560,7 +560,7 @@ describe('ClusterForm edit with a stale cache', () => {
 
 describe('ClusterForm test connection', () => {
   it('posts the form values to /api/clusters/test and shows success', async () => {
-    mockFetch(() => Response.json({ ok: true } satisfies Schema<'ConnectionTestResult'>))
+    mockFetch(() => Response.json({ ok: true } satisfies Schema<'ConnectionTestView'>))
     const user = renderForm()
     await fillBasics(user)
     await user.click(screen.getByRole('button', { name: 'Test connection' }))
@@ -581,7 +581,7 @@ describe('ClusterForm test connection', () => {
       (user: User) => user.selectOptions(screen.getByLabelText('Security protocol'), 'SSL'),
     ],
   ])('clears a stale "Connection OK" once the %s is changed', async (_field, change) => {
-    mockFetch(() => Response.json({ ok: true } satisfies Schema<'ConnectionTestResult'>))
+    mockFetch(() => Response.json({ ok: true } satisfies Schema<'ConnectionTestView'>))
     const user = renderForm()
     await fillBasics(user)
     await user.click(screen.getByRole('button', { name: 'Test connection' }))
@@ -601,14 +601,14 @@ describe('ClusterForm test connection', () => {
     await waitFor(() => expect(callsTo('POST', '/api/clusters/test')).toHaveLength(1))
 
     await user.type(screen.getByLabelText('Bootstrap servers'), '2')
-    await act(async () => respond(Response.json({ ok: true } satisfies Schema<'ConnectionTestResult'>)))
+    await act(async () => respond(Response.json({ ok: true } satisfies Schema<'ConnectionTestView'>)))
 
     await waitFor(() => expect(screen.queryByText('Testing…')).not.toBeInTheDocument())
     expect(screen.queryByText('Connection OK')).not.toBeInTheDocument()
   })
 
   it('clears a stale "Connection OK" once a truststore file is chosen', async () => {
-    mockFetch(() => Response.json({ ok: true } satisfies Schema<'ConnectionTestResult'>))
+    mockFetch(() => Response.json({ ok: true } satisfies Schema<'ConnectionTestView'>))
     const user = renderForm()
     await fillBasics(user)
     await user.selectOptions(screen.getByLabelText('Security protocol'), 'SSL')
@@ -677,7 +677,7 @@ describe('ClusterForm test connection', () => {
   it('passes ?existing=<name> in edit mode', async () => {
     mockFetch((request) =>
       new URL(request.url).pathname === '/api/clusters/test'
-        ? Response.json({ ok: true } satisfies Schema<'ConnectionTestResult'>)
+        ? Response.json({ ok: true } satisfies Schema<'ConnectionTestView'>)
         : Response.json(SAVED),
     )
     const user = renderForm('/clusters/stg-eu/edit')
