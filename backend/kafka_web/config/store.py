@@ -67,12 +67,13 @@ def _secret_value(secret: Any) -> str | None:
     return (secret.get_secret_value() if secret is not None else "") or None
 
 
-def _write_atomic(path: Path, content: str) -> None:
+def _write_atomic(path: Path, content: str | bytes) -> None:
+    data = content.encode("utf-8") if isinstance(content, str) else content
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(content)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         tmp.chmod(0o600)
@@ -80,6 +81,14 @@ def _write_atomic(path: Path, content: str) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def _read_if_readable(path: Path) -> bytes | None:
+    """The file's bytes, or None when it is missing or unreadable (nothing to restore)."""
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
 
 
 def _ensure_private_dir(path: Path) -> None:
@@ -228,11 +237,31 @@ class ClusterStore:
             clusters = self.list()
             existing = self._find(clusters, name)
             cfg, pem, password = self.materialize(inp, existing=existing)
-            if pem is not None:
-                self._write_pem(cfg.name, pem)
-            if password is not None:
-                self._secrets.set(cfg.name, "sasl_password", password)
-            self._write_yaml([cfg if c.name == name else c for c in clusters])
+            pem_path = self._pem_path(name)
+            # Snapshot what the writes below replace, so a failed YAML write can put it back.
+            old_pem = _read_if_readable(pem_path) if pem is not None else None
+            old_password = self._secrets.get(name) if password is not None else None
+            try:
+                if pem is not None:
+                    self._write_pem(name, pem)
+                if password is not None:
+                    self._secrets.set(name, "sasl_password", password)
+                self._write_yaml([cfg if c.name == name else c for c in clusters])
+            except BaseException:
+                # Best effort, and never at the cost of the original error.
+                if pem is not None:
+                    with contextlib.suppress(OSError):
+                        if old_pem is None:
+                            pem_path.unlink(missing_ok=True)
+                        else:
+                            _write_atomic(pem_path, old_pem)
+                if password is not None:
+                    with contextlib.suppress(KeyringUnavailable):
+                        if old_password is None:
+                            self._secrets.delete(name)
+                        else:
+                            self._secrets.set(name, "sasl_password", old_password)
+                raise
             if existing.uses_tls and not cfg.uses_tls:
                 self._pem_path(name).unlink(missing_ok=True)
             if existing.uses_sasl and not cfg.uses_sasl:

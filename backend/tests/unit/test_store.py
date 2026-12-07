@@ -363,6 +363,65 @@ def test_update_failing_validation_changes_nothing(
     assert memory_keyring.data == {("kafka-web", "stg-eu:sasl_password"): SASL_SECRET}
 
 
+def fail_yaml_writes(monkeypatch, store: ClusterStore) -> None:
+    def disk_full(clusters):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(store, "_write_yaml", disk_full)
+
+
+def test_update_yaml_failure_restores_previous_pem_and_secret(
+    store: ClusterStore, root: Path, certs: CertBundle, memory_keyring: MemoryKeyring, monkeypatch
+):
+    store.create(sasl_ssl(certs))
+    yaml_before = yaml_text(root)
+    pem_before = (root / "truststores" / "stg-eu.pem").read_text()
+    fail_yaml_writes(monkeypatch, store)
+
+    with pytest.raises(OSError, match="No space left"):
+        store.update(
+            "stg-eu",
+            sasl_ssl(certs, sasl_password="new", truststore_base64=jks_b64(certs, leaf=True)),
+        )
+
+    assert yaml_text(root) == yaml_before
+    assert (root / "truststores" / "stg-eu.pem").read_text() == pem_before
+    assert mode(root / "truststores" / "stg-eu.pem") == 0o600
+    assert memory_keyring.data == {("kafka-web", "stg-eu:sasl_password"): SASL_SECRET}
+
+
+def test_update_yaml_failure_removes_a_new_pem_and_secret(
+    store: ClusterStore, root: Path, certs: CertBundle, memory_keyring: MemoryKeyring, monkeypatch
+):
+    store.create(plaintext("stg-eu"))
+    yaml_before = yaml_text(root)
+    fail_yaml_writes(monkeypatch, store)
+
+    with pytest.raises(OSError, match="No space left"):
+        store.update("stg-eu", sasl_ssl(certs))
+
+    assert yaml_text(root) == yaml_before
+    assert not (root / "truststores" / "stg-eu.pem").exists()
+    assert memory_keyring.data == {}  # no secret left that no YAML entry points to
+
+
+def test_update_failed_rollback_keeps_the_original_error(
+    store: ClusterStore, root: Path, certs: CertBundle, memory_keyring: MemoryKeyring, monkeypatch
+):
+    store.create(plaintext("stg-eu"))
+    fail_yaml_writes(monkeypatch, store)
+
+    def keyring_gone(self, cluster, field="sasl_password"):
+        raise KeyringUnavailable("keyring went away")
+
+    monkeypatch.setattr(SecretStore, "delete", keyring_gone)
+
+    with pytest.raises(OSError, match="No space left"):
+        store.update("stg-eu", sasl_ssl(certs))
+
+    assert not (root / "truststores" / "stg-eu.pem").exists()
+
+
 def test_update_rename_rejected(store: ClusterStore):
     store.create(plaintext("old"))
     with pytest.raises(ValidationFailed) as exc:
