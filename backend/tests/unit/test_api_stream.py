@@ -354,9 +354,11 @@ def test_vite_dev_proxy_origin_is_accepted(client: TestClient, consumers: LiveCo
 
 
 def test_foreign_host_is_refused(client: TestClient, consumers: LiveConsumers) -> None:
-    refused = pytest.raises((WebSocketDenialResponse, WebSocketDisconnect))
-    with refused, client.websocket_connect(URL, headers={"host": "evil.example"}):
+    refused = pytest.raises(WebSocketDenialResponse)
+    with refused as denial, client.websocket_connect(URL, headers={"host": "evil.example"}):
         pass
+    assert denial.value.status_code == 400
+    assert denial.value.json()["code"] == "invalid_host"
     assert consumers.created == []
 
 

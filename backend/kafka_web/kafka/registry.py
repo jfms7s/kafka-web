@@ -140,7 +140,14 @@ class ConnectionRegistry:
         if leading:
             self._run(name, slot, attempt)
             if attempt.error is not None:
-                raise attempt.error  # the leader keeps the original, with its traceback
+                # The leader keeps the original, with its traceback. That traceback holds this
+                # frame, so drop the frame's references to the attempt (and so to the error) or
+                # the attempt lives on in a cycle until the cyclic GC runs.
+                error = attempt.error
+                try:
+                    raise error
+                finally:
+                    del error, attempt
         else:
             attempt.done.wait()
         return attempt.outcome()
@@ -249,6 +256,7 @@ class ConnectionRegistry:
                     self._connections[name] = attempt.conn
             slot.attempt = None
         attempt.done.set()
+        del attempt  # the error's traceback holds this frame too: no cycle through it either
 
     def _open(self, name: str) -> ClusterConnection:
         conf = self.client_config(name)

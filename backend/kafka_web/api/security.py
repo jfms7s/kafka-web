@@ -4,7 +4,7 @@ The app binds 127.0.0.1, but a browser can still be steered at it: a rebinding p
 under an attacker-controlled Host, and any page can send a cross-origin POST or open a WebSocket.
 Both would let a page drive the API, e.g. `POST /api/clusters/test?existing=<name>` with an
 attacker bootstrap, which sends the stored SASL password to the attacker, or read a live stream.
-So: only local Host headers are served (TrustedHostMiddleware), and unsafe methods and WebSocket
+So: only local Host headers are served (LocalHostMiddleware), and unsafe methods and WebSocket
 handshakes are refused unless their Origin is the request's own origin. "Local" is not enough:
 another local process (a dev server, a notebook) on another port is another origin. Requests
 without an Origin (curl, same-origin GETs) are allowed.
@@ -16,9 +16,10 @@ so no other page can embed the UI and clickjack its one-click actions (connect, 
 from urllib.parse import SplitResult, urlsplit
 
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from kafka_web.errors import Forbidden, error_response
+from kafka_web.errors import AppError, Forbidden, error_response
 
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 UNSAFE_METHODS = frozenset({"POST", "PUT", "DELETE", "PATCH"})
@@ -69,6 +70,38 @@ def is_same_origin(origin: str | None, host: str | None, scheme: str) -> bool:
 def request_is_same_origin(scope: Scope) -> bool:
     headers = Headers(scope=scope)
     return is_same_origin(headers.get("origin"), headers.get("host"), scope["scheme"])
+
+
+class LocalHostMiddleware:
+    """Refuse a request whose Host header is not a local host with a JSON 400 (`invalid_host`).
+
+    Which hosts pass is decided by Starlette's `TrustedHostMiddleware` over `LOCAL_HOSTS`,
+    unchanged: it runs with this request's real app but a send that drops its own plain-text
+    refusal, and if it never called through, the app's error shape is sent instead. Covers
+    WebSocket handshakes too (the 400 becomes a handshake denial).
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        accepted = False
+
+        async def call_app(scope: Scope, receive: Receive, _: Send) -> None:
+            nonlocal accepted
+            accepted = True
+            await self.app(scope, receive, send)
+
+        async def drop(message: Message) -> None:
+            pass
+
+        check = TrustedHostMiddleware(call_app, allowed_hosts=list(LOCAL_HOSTS), www_redirect=False)
+        await check(scope, receive, drop)
+        if not accepted:  # only http and websocket scopes are ever refused
+            response = error_response(
+                AppError("Host header not allowed", code="invalid_host"), status=400
+            )
+            await response(scope, receive, send)
 
 
 class LocalOriginMiddleware:

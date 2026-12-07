@@ -1,6 +1,7 @@
 """FastAPI application factory: wiring, error handlers and lifecycle."""
 
 import logging
+import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,12 +14,13 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
+from starlette.routing import get_route_path
+from starlette.staticfiles import PathLike
 from starlette.types import Scope
 
 from kafka_web.api import clusters, groups, messages, stream, topics
-from kafka_web.api.security import LOCAL_HOSTS, LocalOriginMiddleware, NoFramingMiddleware
+from kafka_web.api.security import LocalHostMiddleware, LocalOriginMiddleware, NoFramingMiddleware
 from kafka_web.config.paths import config_dir
 from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
@@ -67,22 +69,44 @@ async def _unexpected_error(request: Request, exc: Exception) -> JSONResponse:
 
 
 class SpaStaticFiles(StaticFiles):
-    """Serve the built frontend; unknown client-side routes get `index.html`.
+    """Serve the built frontend; unknown paths under the client router's prefixes get `index.html`.
 
-    `/api/...` and `/assets/...` misses stay genuine 404s: an unknown API path must not come
-    back as HTML, and a missing hashed asset must not be mistaken for the app shell.
+    Every other miss stays a genuine 404: an unknown or mistyped API path (`/API/x`) must not
+    come back as HTML, and neither must a missing file (`/favicon.ico`, `/assets/x.js`). "Has a
+    file extension" can't tell them apart, since deep links may contain dots (a topic named
+    `some.topic`), so the rule is the first path segment instead.
     """
 
-    _NO_FALLBACK_PREFIXES = ("api", "assets")
+    # First segments of the client routes in frontend/src/App.tsx (`/` itself is served as the
+    # directory index). React Router matches paths case-insensitively, so this does too.
+    _CLIENT_ROUTE_PREFIXES = frozenset({"c", "clusters"})
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         try:
             return await super().get_response(path, scope)
         except StarletteHTTPException as exc:
-            first_segment = path.split("/", 1)[0]
-            if exc.status_code != 404 or first_segment in self._NO_FALLBACK_PREFIXES:
+            # From the request's own path, not `path`: StaticFiles has already collapsed `..` in
+            # that one, and a group ID like `../../jobs` (sent as `..%2F..%2Fjobs`) would then
+            # look like it is under `jobs`. Only used to choose to serve index.html, never a file.
+            first_segment = get_route_path(scope).lstrip("/").split("/", 1)[0].lower()
+            if exc.status_code != 404 or first_segment not in self._CLIENT_ROUTE_PREFIXES:
                 raise
             return await super().get_response("index.html", scope)
+
+    def file_response(
+        self,
+        full_path: PathLike,
+        stat_result: os.stat_result,
+        scope: Scope,
+        status_code: int = 200,
+    ) -> Response:
+        """`index.html` (the root, `/index.html` and every fallback) must be revalidated: after a
+        rebuild, a cached copy would point at hashed assets that no longer exist. Set here, not in
+        `get_response`, so a 304 for a revalidated copy carries it too."""
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        if Path(full_path).name == "index.html":
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def create_app(
@@ -113,7 +137,7 @@ def create_app(
     # Outermost first: a foreign Host is refused before the Origin check or any route runs.
     # NoFramingMiddleware is added last, so it is outermost: their 400 and 403 forbid framing too.
     app.add_middleware(LocalOriginMiddleware)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(LOCAL_HOSTS))
+    app.add_middleware(LocalHostMiddleware)
     app.add_middleware(NoFramingMiddleware)
 
     app.add_exception_handler(AppError, _app_error)
