@@ -1,4 +1,10 @@
-"""Every Kafka timeout the app uses, in one place. Seconds unless the name says milliseconds."""
+"""The app's Kafka call timeouts and flushes, in one place.
+
+Seconds unless the name says milliseconds.
+
+The live stream's poll interval and probe timeout (`services/stream.py`) and the group-request
+retry deadline (`services/groups.py`) stay next to the loops that use them.
+"""
 
 ADMIN_CALL_S = 10.0  # one admin call: list/describe topics, groups, offsets, group changes
 CONSUMER_CALL_S = 10.0  # one consumer metadata, watermark or offsets-for-times call
