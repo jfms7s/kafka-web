@@ -38,6 +38,16 @@ def pem(cert: x509.Certificate) -> bytes:
     return cert.public_bytes(serialization.Encoding.PEM)
 
 
+# OpenSSL X509_CERT_AUX for `-addtrust serverAuth`: SEQUENCE { SEQUENCE { OID serverAuth } }
+_TRUST_AUX_SERVER_AUTH = bytes.fromhex("300c300a06082b06010505070301")
+
+
+def trusted_pem(cert: x509.Certificate) -> bytes:
+    """An OpenSSL `TRUSTED CERTIFICATE` block (`openssl x509 -trustout`): DER cert + trust aux."""
+    body = base64.encodebytes(der(cert) + _TRUST_AUX_SERVER_AUTH)
+    return b"-----BEGIN TRUSTED CERTIFICATE-----\n" + body + b"-----END TRUSTED CERTIFICATE-----\n"
+
+
 def test_jks_with_password(certs):
     out = truststore_to_pem(make_jks([certs.ca_cert], "changeit"), "changeit")
 
@@ -179,6 +189,17 @@ def test_pem_passthrough_normalized(certs):
 
     assert pem_fingerprints(out) == fingerprints([certs.ca_cert, certs.leaf_cert])
     assert "\r" not in out
+
+
+@pytest.mark.parametrize("trusted_first", [False, True], ids=["plain-first", "trusted-first"])
+def test_pem_mixing_plain_and_trusted_certificates_keeps_the_plain_one(certs, trusted_first):
+    blocks = [pem(certs.ca_cert), trusted_pem(certs.leaf_cert)]
+    if trusted_first:
+        blocks.reverse()
+
+    out = truststore_to_pem(b"".join(blocks), None)
+
+    assert pem_fingerprints(out) == fingerprints([certs.ca_cert])
 
 
 def test_pem_with_no_certificates():
