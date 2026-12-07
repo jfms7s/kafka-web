@@ -165,7 +165,8 @@ CI (`.github/workflows/ci.yml`) runs both on every push to `main` and every pull
 runs `scripts/check.sh`, the other the integration suite against the runner's Docker. Locally the
 integration tests need a container engine of your own.
 
-Integration tests start `apache/kafka:3.9.1` containers through Testcontainers and need a container
+Integration tests start Kafka containers (`apache/kafka:3.9.1` by default, see below) through
+Testcontainers and need a container
 engine API. On Fedora with rootless podman, enable the socket once:
 
 ```bash
