@@ -58,7 +58,17 @@ def _from_kafka_error(err: KafkaError) -> AppError:
     return BrokerError(message)
 
 
-def map_kafka_exception(exc: BaseException) -> AppError:
+def kafka_error_of(failure: BaseException | KafkaError) -> KafkaError | None:
+    """The `KafkaError` behind a failure: the failure itself, or a `KafkaException`'s first arg."""
+    if isinstance(failure, KafkaError):
+        return failure
+    if isinstance(failure, KafkaException) and failure.args:
+        first = failure.args[0]
+        return first if isinstance(first, KafkaError) else None
+    return None
+
+
+def map_kafka_exception(exc: BaseException | KafkaError) -> AppError:
     """Translate any exception raised by a Kafka call into an `AppError`.
 
     Messages are redacted of `password=...` values; callers must not chain the original exception
@@ -66,10 +76,9 @@ def map_kafka_exception(exc: BaseException) -> AppError:
     """
     if isinstance(exc, AppError):
         return exc
-    if isinstance(exc, KafkaError):
-        return _from_kafka_error(exc)
-    if isinstance(exc, KafkaException) and exc.args and isinstance(exc.args[0], KafkaError):
-        return _from_kafka_error(exc.args[0])
+    error = kafka_error_of(exc)
+    if error is not None:
+        return _from_kafka_error(error)
     if isinstance(exc, TimeoutError):  # concurrent.futures.TimeoutError is TimeoutError (3.11+)
         return KafkaTimeout("The Kafka operation timed out")
     return BrokerError(redact(str(exc)) or f"Kafka client error ({type(exc).__name__})")

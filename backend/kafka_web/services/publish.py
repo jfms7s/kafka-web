@@ -12,7 +12,7 @@ from typing import Any, Literal
 from confluent_kafka import KafkaError, KafkaException, Message, Producer
 
 from kafka_web.errors import AppError, BrokerError, KafkaTimeout, ValidationFailed
-from kafka_web.kafka.errors import map_kafka_exception, redact
+from kafka_web.kafka.errors import kafka_error_of, map_kafka_exception, redact
 from kafka_web.kafka.topic_lookup import find_topic
 
 DEFAULT_FLUSH_TIMEOUT_S = 30.0
@@ -348,10 +348,8 @@ def _kwargs(message: OutMessage, delivery: _Delivery) -> dict[str, Any]:
 
 def _describe(exc: Exception) -> str:
     """The text of a produce-time failure, without credentials."""
-    if isinstance(exc, KafkaException) and exc.args and isinstance(exc.args[0], KafkaError):
-        text = exc.args[0].str()
-    else:
-        text = str(exc)
+    error = kafka_error_of(exc)
+    text = str(exc) if error is None else error.str()
     return redact(text) or type(exc).__name__
 
 

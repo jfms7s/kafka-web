@@ -21,7 +21,7 @@ from confluent_kafka import (
 from confluent_kafka.admin import AdminClient, ConsumerGroupDescription, OffsetSpec
 
 from kafka_web.errors import AppError, BrokerError, Conflict, NotFound, ValidationFailed
-from kafka_web.kafka.errors import call_with_timeout, map_kafka_exception
+from kafka_web.kafka.errors import call_with_timeout, kafka_error_of, map_kafka_exception
 from kafka_web.kafka.topic_lookup import topic_partition_ids
 
 DEFAULT_TIMEOUT_S = 10.0
@@ -101,24 +101,13 @@ def _enum_name(obj: Any, attribute: str) -> str:
     return "unknown" if value is None else value.name.lower()
 
 
-def _kafka_error(failure: BaseException | KafkaError) -> KafkaError | None:
-    if isinstance(failure, KafkaError):
-        return failure
-    if isinstance(failure, KafkaException) and failure.args:
-        first = failure.args[0]
-        return first if isinstance(first, KafkaError) else None
-    return None
-
-
 def _as_app_error(failure: BaseException | KafkaError, *, write: bool = False) -> AppError:
     """Map a failure; for writes, "the group has live members" rejections become 409."""
-    error = _kafka_error(failure)
+    error = kafka_error_of(failure)
     if write and error is not None and error.code() in _ACTIVE_GROUP_CODES:
         return Conflict(
             "The group has active members; stop its consumers first", code="group_not_empty"
         )
-    if isinstance(failure, KafkaError):
-        return map_kafka_exception(KafkaException(failure))
     return map_kafka_exception(failure)
 
 
@@ -133,7 +122,7 @@ def _run_group_request[T](fn: Callable[[], T], timeout: float, *, write: bool = 
         try:
             return fn()
         except Exception as exc:
-            error = _kafka_error(exc)
+            error = kafka_error_of(exc)
             flux = error is not None and error.code() in _COORDINATOR_FLUX_CODES
             if flux and time.monotonic() + RETRY_DELAY_S < deadline:
                 time.sleep(RETRY_DELAY_S)

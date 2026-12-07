@@ -12,7 +12,12 @@ from kafka_web.errors import (
     NotFound,
     Unauthorized,
 )
-from kafka_web.kafka.errors import call_with_timeout, explain_connect_failure, map_kafka_exception
+from kafka_web.kafka.errors import (
+    call_with_timeout,
+    explain_connect_failure,
+    kafka_error_of,
+    map_kafka_exception,
+)
 
 
 def kafka_exc(code: int, reason: str | None = None) -> KafkaException:
@@ -174,3 +179,17 @@ def test_explain_does_not_override_specific_failures():
     failure = NotFound("gone", code="topic_not_found")
     reported = [KafkaError(KafkaError._AUTHENTICATION, "auth")]
     assert explain_connect_failure(failure, reported) is failure
+
+
+def test_kafka_error_of_a_bare_and_a_wrapped_kafka_error():
+    err = KafkaError(KafkaError._TRANSPORT)
+
+    assert kafka_error_of(err) is err
+    assert kafka_error_of(KafkaException(err)) is err
+
+
+@pytest.mark.parametrize(
+    "failure", [RuntimeError("boom"), KafkaException("not a KafkaError"), KafkaException()]
+)
+def test_kafka_error_of_anything_else_is_none(failure: BaseException):
+    assert kafka_error_of(failure) is None
