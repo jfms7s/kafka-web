@@ -57,6 +57,10 @@ The server binds `127.0.0.1` only. Open <http://127.0.0.1:8000> (prod) or <http:
   cluster with a password fails with a clear error. No endpoint returns a secret and none is logged.
   A saved password is reused only for the same bootstrap servers, security protocol and SASL
   mechanism; changing any of them on the edit form requires entering the password again.
+- A failed connection test or connect reports only one of three reasons: the brokers cannot be
+  reached (refused, timed out and unresolvable look the same), the TLS handshake failed, or
+  authentication failed. librdkafka's detailed error goes to the server log, so the test cannot be
+  used to map which hosts and ports this machine reaches.
 - Truststore passwords are used once for conversion and never stored.
 - TLS certificate and hostname verification cannot be turned off: for `SSL` and `SASL_SSL` clusters
   every client runs with `enable.ssl.certificate.verification=true` and
@@ -82,7 +86,10 @@ KAFKA_WEB_CONFIG_DIR=$(mktemp -d) ./start.sh prod
 ```
 
 A cluster has a lowercase name (`^[a-z0-9][a-z0-9-]{0,62}$`, immutable), an `env` tag (`dev`, `stg`,
-`prd`, ...), optional `region`, `bootstrap_servers`, `security_protocol`
+`prd`, ...), optional `region`, `bootstrap_servers` (a comma-separated list of at most 20
+`host:port` entries: a host name, IPv4 address or bracketed IPv6 address such as `[::1]:9092`, and a
+port from 1 to 65535, with no `PLAINTEXT://`-style prefix; the API answers 422 for anything else, while
+an older `clusters.yaml` entry still loads), `security_protocol`
 (`PLAINTEXT` | `SSL` | `SASL_PLAINTEXT` | `SASL_SSL`), `sasl_mechanism` (`PLAIN` | `SCRAM-SHA-256` |
 `SCRAM-SHA-512`), `sasl_username`, `read_only`, and optional librdkafka tuning properties in
 `extra`. Only these keys are accepted (exact match):

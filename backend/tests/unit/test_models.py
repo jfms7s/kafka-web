@@ -383,3 +383,106 @@ def test_config_still_loads_entries_with_non_allowed_extra_keys():
         name="a", env="dev", bootstrap_servers="b:1", extra={"made.up.key": "x"}
     )
     assert cluster.extra == {"made.up.key": "x"}
+
+
+# --- bootstrap_servers -------------------------------------------------------------------------
+
+
+def make_input(bootstrap_servers: str) -> ClusterInput:
+    return ClusterInput(name="a", env="dev", bootstrap_servers=bootstrap_servers)
+
+
+@pytest.mark.parametrize(
+    "servers",
+    [
+        "b1:9092",
+        "localhost:1",
+        "localhost:65535",
+        "b1:9092,b2:9092,b3:9092",
+        " b1:9092 , b2:9092 ",  # whitespace around entries is dropped
+        "kafka.example.com.:9092",  # a fully qualified name with its final dot
+        "kafka-0.kafka.svc.cluster.local:9092",
+        "kafka_1:9092",  # docker-compose style names
+        "B1.Example.COM:9093",
+        "10.0.0.1:9092",
+        "[::1]:9092",
+        "[2001:db8::1]:9094,[fe80::1]:9094",
+        "a" * 63 + "." + "b" * 63 + ":9092",
+        ",".join(f"b{i}:9092" for i in range(20)),
+    ],
+)
+def test_input_accepts_host_port_lists(servers: str):
+    assert make_input(servers).bootstrap_servers == ",".join(
+        entry.strip() for entry in servers.split(",")
+    )
+
+
+def test_input_drops_whitespace_however_much_there_is():
+    assert make_input(" " * 100_000 + "a:1").bootstrap_servers == "a:1"
+
+
+@pytest.mark.parametrize(
+    ("servers", "reason"),
+    [
+        (",".join(f"b{i}:9092" for i in range(21)), "at most 20"),
+        ("a" * 250 + ".com:9092", "255"),
+        ("b1:0", "port"),
+        ("b1:65536", "port"),
+        ("b1:abc", "port"),
+        ("b1:", "port"),
+        ("b1:+92", "port"),
+        ("b1", "host:port"),
+        ("b1:9092,", "empty"),
+        (",b1:9092", "empty"),
+        ("b1:9092,,b2:9092", "empty"),
+        (" , ", "empty"),
+        ("::1:9092", "host:port"),
+        ("[::1]", "host:port"),
+        ("[nope]:9092", "IPv6"),
+        ("[fe80::1%eth0]:9092", "zone"),
+        ("[::1%x;y@z]:9092", "zone"),
+        ("[::1%\x00]:9092", "zone"),
+        ("b1..:9092", "host"),
+        ("[10.0.0.1]:9092", "IPv6"),
+        ("256.1.1.1:9092", "host"),
+        ("1.2.3:9092", "host"),
+        ("-b1:9092", "host"),
+        ("b1-:9092", "host"),
+        ("b..c:9092", "host"),
+        ("b1 b2:9092", "host"),
+        ("b1:9092;b2:9092", "port"),
+        ("http://b1:9092", "host:port"),
+        ("PLAINTEXT://b1:9092", "host:port"),
+        ("SASL_PLAINTEXT://b1:9092", "host:port"),
+        ("b1:9092/path", "port"),
+        ("user@b1:9092", "host"),
+        ("a" * 64 + ":9092", "host"),
+        ("b1:9092\nb2:9092", "port"),
+    ],
+)
+def test_input_rejects_anything_but_host_port_lists(servers: str, reason: str):
+    with pytest.raises(ValidationFailed) as exc:
+        make_input(servers)
+    assert exc.value.field == "bootstrap_servers"
+    assert exc.value.code == "validation_failed"
+    assert exc.value.message.startswith("bootstrap_servers: ")
+    assert reason in exc.value.message
+
+
+def test_bootstrap_error_names_the_entry_by_position_without_echoing_it():
+    with pytest.raises(ValidationFailed) as exc:
+        make_input("b1:9092,b2:9092," + "x" * 300 + ":1")
+    assert "entry 3" in exc.value.message
+    assert "x" * 20 not in exc.value.message
+
+
+def test_update_validates_bootstrap_servers_too():
+    with pytest.raises(ValidationFailed) as exc:
+        ClusterUpdate(name="a", env="dev", bootstrap_servers="b1:0")
+    assert exc.value.field == "bootstrap_servers"
+
+
+def test_config_still_loads_entries_with_a_bootstrap_list_the_api_now_rejects():
+    # clusters.yaml may hold entries saved before the rule (or edited by hand); they still load.
+    cluster = ClusterConfig(name="a", env="dev", bootstrap_servers="PLAINTEXT://b1")
+    assert cluster.bootstrap_servers == "PLAINTEXT://b1"

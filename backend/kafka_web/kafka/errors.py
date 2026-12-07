@@ -1,5 +1,6 @@
 """Map librdkafka / confluent-kafka failures onto the application's HTTP error model."""
 
+import logging
 import re
 from collections.abc import Callable, Iterable
 
@@ -15,6 +16,8 @@ from kafka_web.errors import (
     Unauthorized,
 )
 
+logger = logging.getLogger(__name__)
+
 # `password=x`, `password: x`, `password="x"` (JAAS) — the value is replaced, the key kept.
 _PASSWORD_VALUE = re.compile(r"""(password\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;]+)""", re.IGNORECASE)
 
@@ -27,9 +30,6 @@ _AUTHORIZATION_CODES = {
     KafkaError.CLUSTER_AUTHORIZATION_FAILED,
 }
 _TOPIC_NOT_FOUND_CODES = {KafkaError.UNKNOWN_TOPIC_OR_PART, KafkaError._UNKNOWN_TOPIC}
-
-# Codes after which the connect failure's root cause is worth looking up in error_cb reports.
-_VAGUE_FAILURE_CODES = {"broker_unreachable", "kafka_timeout"}
 
 
 def redact(text: str) -> str:
@@ -96,21 +96,43 @@ def mapped_kafka_call[T](fn: Callable[[], T]) -> T:
         raise map_kafka_exception(exc) from None
 
 
+_DETAIL_IN_LOG = "(details are in the server log)"
+# What a broker that cannot be reached, or rejects the TLS handshake or the login, fails with.
+_CONNECT_FAILURES = (BrokerError, KafkaTimeout, Unauthorized)
+
+
 def explain_connect_failure(failure: AppError, reported: Iterable[KafkaError]) -> AppError:
-    """Replace a vague connect failure with the cause librdkafka reported via `error_cb`.
+    """Reduce a failed connectivity check to one of three coarse reasons, logging the detail.
 
     `list_topics` against a broker that rejects the SASL password or presents an untrusted
-    certificate only fails with `_TRANSPORT`; the real cause arrives as an error event.
+    certificate only fails with `_TRANSPORT`; the real cause arrives as an error event
+    (`reported`). The response says only whether authentication failed, TLS failed or the brokers
+    could not be reached: refused, timed out and unresolvable look the same, so the check cannot
+    be used to map which hosts and ports this machine reaches. librdkafka's text goes to the log.
+    Other failures (not about reaching or logging in to a broker) are returned unchanged.
     """
-    if failure.code not in _VAGUE_FAILURE_CODES:
+    if not isinstance(failure, _CONNECT_FAILURES):
         return failure
     reported = list(reported)
-    for codes in (_AUTHENTICATION_CODES, {KafkaError._SSL}):
-        for err in reported:
-            if err.code() in codes:
-                return _from_kafka_error(err)
-    for err in reversed(reported):
-        if err.code() in (KafkaError._TRANSPORT, KafkaError._RESOLVE):
-            detail = redact(err.str())
-            return type(failure)(f"{failure.message}: {detail}", code=failure.code)
-    return failure
+    reported_codes = {err.code() for err in reported}
+    if failure.code == "authentication_failed" or reported_codes & _AUTHENTICATION_CODES:
+        explained: AppError = Unauthorized(
+            "Authentication failed: check the SASL mechanism, username and password "
+            + _DETAIL_IN_LOG,
+            code="authentication_failed",
+        )
+    elif failure.code == "tls_error" or KafkaError._SSL in reported_codes:
+        explained = BrokerError(
+            "TLS handshake failed: check the truststore and that the broker certificates match "
+            "their host names " + _DETAIL_IN_LOG,
+            code="tls_error",
+        )
+    else:
+        explained = BrokerError(
+            "Cannot connect to the brokers: check the bootstrap servers and that they are "
+            "reachable from this host " + _DETAIL_IN_LOG,
+            code="broker_unreachable",
+        )
+    details = [failure.message, *(redact(err.str()) for err in reported)]
+    logger.warning("Kafka connection check failed (%s): %s", explained.code, "; ".join(details))
+    return explained

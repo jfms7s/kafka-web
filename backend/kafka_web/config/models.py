@@ -6,6 +6,8 @@ a `ValueError`: pydantic re-raises such exceptions from validators unchanged ins
 them into a `ValidationError`.
 """
 
+import ipaddress
+import re
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -101,6 +103,73 @@ def is_production_env(env: str) -> bool:
 
 
 _NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+MAX_BOOTSTRAP_SERVERS = 20
+MAX_BOOTSTRAP_ENTRY_LENGTH = 255
+# RFC 1123 labels, plus `_` (docker-compose service names); ASCII only.
+_HOST_LABEL = r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
+_HOSTNAME = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*\.?")  # a final dot (FQDN) is fine
+_DOTTED_NUMBERS = re.compile(r"[0-9.]+")
+_PORT = re.compile(r"[0-9]{1,5}")
+
+
+def _bootstrap_entry_problem(entry: str) -> str | None:
+    """Why one `host:port` entry is invalid, or None. Never echoes the entry."""
+    if not entry:
+        return "is empty"
+    if len(entry) > MAX_BOOTSTRAP_ENTRY_LENGTH:
+        return f"is longer than {MAX_BOOTSTRAP_ENTRY_LENGTH} characters"
+    if "://" in entry:
+        # librdkafka parses a scheme as that broker's security protocol, which could bypass
+        # `security_protocol` (as `extra` may not set `security.protocol`).
+        return "is not host:port (no scheme prefix such as PLAINTEXT://)"
+    if entry.startswith("["):
+        address, bracket, rest = entry[1:].partition("]")
+        if not bracket or not rest.startswith(":"):
+            return "is not host:port ([IPv6]:port)"
+        if "%" in address:
+            # ipaddress accepts any text as a zone id, which would let arbitrary bytes through.
+            return "is not a valid IPv6 address in brackets (no zone id)"
+        try:
+            ipaddress.IPv6Address(address)
+        except ValueError:
+            return "is not a valid IPv6 address in brackets"
+        port = rest[1:]
+    else:
+        host, colon, port = entry.rpartition(":")
+        if not colon:
+            return "is not host:port"
+        if ":" in host:
+            return "is not host:port (write an IPv6 address in brackets, as [::1]:9092)"
+        if _DOTTED_NUMBERS.fullmatch(host):
+            try:
+                ipaddress.IPv4Address(host)
+            except ValueError:
+                return "host is not a valid IPv4 address"
+        elif not _HOSTNAME.fullmatch(host):
+            return "host is not a valid host name or IP address"
+    if not _PORT.fullmatch(port) or not 1 <= int(port) <= 65535:
+        return "port must be a number from 1 to 65535"
+    return None
+
+
+def validate_bootstrap_servers(servers: str) -> str:
+    """Accept only a comma-separated list of up to 20 `host:port` entries (whitespace around
+    entries allowed, and dropped from the returned value). Raises `ValidationFailed` on
+    `bootstrap_servers`."""
+    entries = [part.strip() for part in servers.split(",")]
+    if len(entries) > MAX_BOOTSTRAP_SERVERS:
+        raise ValidationFailed(
+            f"bootstrap_servers: at most {MAX_BOOTSTRAP_SERVERS} servers",
+            field="bootstrap_servers",
+        )
+    for position, entry in enumerate(entries, start=1):
+        if problem := _bootstrap_entry_problem(entry):
+            raise ValidationFailed(
+                f"bootstrap_servers: entry {position} {problem}", field="bootstrap_servers"
+            )
+    # The stripped entries, so stray whitespace is neither saved nor unbounded in length.
+    return ",".join(entries)
 
 
 def to_validation_failed(exc: ValidationError) -> ValidationFailed:
@@ -232,6 +301,12 @@ class ClusterInput(ClusterBase):
     sasl_password: SecretStr | None = None
     truststore_base64: str | None = Field(default=None, repr=False)
     truststore_password: SecretStr | None = None
+
+    # Input only: an older or hand-edited clusters.yaml entry that fails it still loads.
+    @field_validator("bootstrap_servers")
+    @classmethod
+    def _bootstrap_servers_are_host_port(cls, servers: str) -> str:
+        return validate_bootstrap_servers(servers)
 
     @field_validator("extra")
     @classmethod
