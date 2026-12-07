@@ -38,7 +38,18 @@ def test_root_serves_index(client: TestClient) -> None:
     assert response.text == INDEX
 
 
-@pytest.mark.parametrize("path", ["/c/x/topics", "/clusters/new", "/c/x/topics/some.topic"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/c/x/topics",
+        "/clusters/new",
+        "/clusters/x/edit",
+        "/c/x/topics/some.topic",
+        "/c/x/groups/g.v2",
+        "/c/x/nope",  # unknown routes under the client's prefixes reach the in-app not-found page
+        "/C/x/topics",  # the client router matches case-insensitively
+    ],
+)
 def test_deep_links_fall_back_to_index(client: TestClient, path: str) -> None:
     response = client.get(path)
     assert response.status_code == 200
@@ -61,6 +72,17 @@ def test_unknown_api_path_is_json_404(client: TestClient, path: str) -> None:
     response = client.get(path)
     assert response.status_code == 404
     assert response.json()["code"] == "not_found"
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/favicon.ico", "/missing.js", "/robots.txt", "/nope", "/API/x", "/Api", "/ASSETS/a.js"],
+)
+def test_path_outside_client_routes_is_json_404_not_index(client: TestClient, path: str) -> None:
+    response = client.get(path)
+    assert response.status_code == 404
+    assert response.json()["code"] == "not_found"
+    assert_cannot_be_framed(response)
 
 
 def test_api_routes_are_not_shadowed(client: TestClient) -> None:

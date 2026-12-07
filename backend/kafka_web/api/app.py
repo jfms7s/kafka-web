@@ -66,20 +66,24 @@ async def _unexpected_error(request: Request, exc: Exception) -> JSONResponse:
 
 
 class SpaStaticFiles(StaticFiles):
-    """Serve the built frontend; unknown client-side routes get `index.html`.
+    """Serve the built frontend; unknown paths under the client router's prefixes get `index.html`.
 
-    `/api/...` and `/assets/...` misses stay genuine 404s: an unknown API path must not come
-    back as HTML, and a missing hashed asset must not be mistaken for the app shell.
+    Every other miss stays a genuine 404: an unknown or mistyped API path (`/API/x`) must not
+    come back as HTML, and neither must a missing file (`/favicon.ico`, `/assets/x.js`). "Has a
+    file extension" can't tell them apart, since deep links may contain dots (a topic named
+    `some.topic`), so the rule is the first path segment instead.
     """
 
-    _NO_FALLBACK_PREFIXES = ("api", "assets")
+    # First segments of the client routes in frontend/src/App.tsx (`/` itself is served as the
+    # directory index). React Router matches paths case-insensitively, so this does too.
+    _CLIENT_ROUTE_PREFIXES = frozenset({"c", "clusters"})
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         try:
             return await super().get_response(path, scope)
         except StarletteHTTPException as exc:
-            first_segment = path.split("/", 1)[0]
-            if exc.status_code != 404 or first_segment in self._NO_FALLBACK_PREFIXES:
+            first_segment = path.split("/", 1)[0].lower()
+            if exc.status_code != 404 or first_segment not in self._CLIENT_ROUTE_PREFIXES:
                 raise
             return await super().get_response("index.html", scope)
 
