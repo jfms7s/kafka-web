@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -177,6 +177,40 @@ describe('ClusterForm create', () => {
     const body = await bodyOf(callsTo('POST', '/api/clusters')[0])
     expect(body.truststore_base64).toBe('/u3+7QECAw==')
     expect(body.truststore_password).toBe('changeit')
+  })
+
+  it('keeps the file chosen last when an earlier file finishes reading after it', async () => {
+    // A FileReader whose reads finish only when the test says so.
+    const reads: { finish: (base64: string) => void }[] = []
+    class ManualReader {
+      result: string | null = null
+      error: DOMException | null = null
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      readAsDataURL() {
+        reads.push({
+          finish: (base64) => {
+            this.result = `data:application/octet-stream;base64,${base64}`
+            this.onload?.()
+          },
+        })
+      }
+    }
+    vi.stubGlobal('FileReader', ManualReader)
+    const user = renderForm()
+    await fillBasics(user)
+    await user.selectOptions(screen.getByLabelText('Security protocol'), 'SSL')
+    const input = screen.getByLabelText('Truststore file')
+    await user.upload(input, new File(['first'], 'first.jks'))
+    await user.upload(input, new File(['second'], 'second.jks'))
+    expect(reads).toHaveLength(2)
+
+    await act(async () => reads[1].finish('U0VDT05E'))
+    await act(async () => reads[0].finish('RklSU1Q='))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callsTo('POST', '/api/clusters')).toHaveLength(1))
+    expect((await bodyOf(callsTo('POST', '/api/clusters')[0])).truststore_base64).toBe('U0VDT05E')
   })
 
   it('sends a pasted base64 truststore', async () => {

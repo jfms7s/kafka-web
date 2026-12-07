@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { applyFieldError } from '../api/fieldErrors'
@@ -168,19 +168,25 @@ function FormBody({ saved }: { saved?: ClusterView }) {
     }))
   }
 
+  // Numbers each file choice, so a slow read never overwrites a file chosen after it.
+  const latestRead = useRef(0)
+
   async function chooseFile(chosen: File | undefined) {
     setTestResult(null)
+    const read = ++latestRead.current
     if (!chosen) {
       setFile(null)
+      setReading(false)
       return
     }
     setReading(true)
     try {
-      setFile({ name: chosen.name, base64: await readAsBase64(chosen) })
+      const base64 = await readAsBase64(chosen)
+      if (read === latestRead.current) setFile({ name: chosen.name, base64 })
     } catch (error) {
-      toast.error(error)
+      if (read === latestRead.current) toast.error(error)
     } finally {
-      setReading(false)
+      if (read === latestRead.current) setReading(false)
     }
   }
 
