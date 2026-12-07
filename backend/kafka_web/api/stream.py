@@ -94,7 +94,8 @@ def _parse(
     except ValidationError as exc:  # the message never echoes the input
         first = exc.errors()[0]
         field = ".".join(str(part) for part in first["loc"]) or None
-        raise ValidationFailed(f"{field}: {first['msg']}", field=field) from None
+        message = f"{field}: {first['msg']}" if field else first["msg"]
+        raise ValidationFailed(message, field=field) from None
     validate_start(params)
     return params
 

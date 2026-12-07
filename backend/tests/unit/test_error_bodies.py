@@ -200,5 +200,5 @@ def test_stream_model_level_error(monkeypatch: pytest.MonkeyPatch) -> None:
         stream_api._parse("latest", None, None, None)
     assert exc.value.to_body() == {
         "code": "validation_failed",
-        "message": "None: Value error, start and partition disagree",
+        "message": "Value error, start and partition disagree",
     }
