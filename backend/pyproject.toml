@@ -2,13 +2,19 @@
 name = "kafka-web"
 version = "0.2.0"
 description = "Local web UI for Apache Kafka"
-requires-python = ">=3.12,<3.13"
+# The unit suite passed on Python 3.13.17 on 2026-12-07; .python-version stays on 3.12.
+requires-python = ">=3.12,<3.14"
 dependencies = [
     "confluent-kafka>=2.6",
     "cryptography>=50.0.2",
     "fastapi>=0.142.2",
     "keyring>=25.7.0",
     "pydantic>=2.13.5",
+    # pyjks is unmaintained (last release 2020). It depends on twofish 0.3.0 (2013), a C extension
+    # compiled on every install (needs a C compiler and Python headers) that fails to import on
+    # Python 3.12+ ("No module named 'imp'"). Tolerated because pyjks imports it only for BKS/UBER
+    # keystores, which kafka-web never reads; test_jks_loading_never_imports_twofish guards that.
+    # See the kafka-web issue note review-pyjks-unmaintained-twofish-broken (vault).
     "pyjks>=20.0.0",
     "python-multipart>=0.0.32",
     "pyyaml>=6.0.3",
