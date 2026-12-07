@@ -18,6 +18,7 @@ from kafka_web.config.models import ClusterInput
 from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
 from kafka_web.kafka.registry import ConnectionRegistry
+from kafka_web.services import stream as stream_service
 from kafka_web.services.stream import BoundedDropQueue
 from tests.conftest import MemoryKeyring
 from tests.fakes import ErrorEvent, FakeMessage, Fakes, LiveConsumers, LiveFakeConsumer
@@ -202,6 +203,27 @@ def test_client_leaving_during_a_hanging_setup_stops_the_worker_promptly(
     assert time.monotonic() - left_at < 1.6  # about one setup slice, not the 10 s budget
     assert consumer.assigned is None
     assert within(2, lambda: active_streams(client) == 0)
+
+
+def test_client_leaving_during_a_pending_probe_joins_inside_the_timeout(
+    client: TestClient, consumers: LiveConsumers, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The probe cannot be interrupted, so the join timeout must cover it plus a poll."""
+    with caplog.at_level("WARNING", logger=stream_api.__name__):
+        with client.websocket_connect(URL) as ws:
+            consumer = streaming(consumers)
+            consumer.hanging_metadata_calls = 1  # the probe waits out its whole timeout
+            before = len(consumer.metadata_call_times)
+            consumer.feed(ErrorEvent(KafkaError(KafkaError._ALL_BROKERS_DOWN)))
+            assert within(2, lambda: len(consumer.metadata_call_times) > before)
+            ws.send_text("stop")
+        assert consumer.closed_event.wait(stream_api.JOIN_TIMEOUT_S + 1)
+        assert no_stream_threads_within(stream_api.JOIN_TIMEOUT_S + 1)
+
+    assert "did not stop in time" not in caplog.text
+    assert (
+        stream_api.JOIN_TIMEOUT_S >= stream_service.PROBE_TIMEOUT_S + stream_service.POLL_INTERVAL_S
+    )
 
 
 @pytest.mark.parametrize(
@@ -439,6 +461,36 @@ def test_encode_batch_decodes_only_the_messages_it_keeps(monkeypatch: pytest.Mon
     assert messages["type"] == "messages"
     assert [m["offset"] for m in messages["items"]] == [8, 9]
     assert messages["items"][0]["value"]["is_json"]
+
+
+def test_encode_batch_splits_large_batches_into_frames_under_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(stream_api, "FRAME_MAX_BYTES", 5_000)
+    queue: BoundedDropQueue[Any] = BoundedDropQueue()
+    for i in range(6):
+        queue.put(FakeMessage(offset=i, value=b"x" * 1_500))
+
+    batch = stream_api.encode_batch(queue)
+
+    frames = [json.loads(text) for text in batch.frames]
+    assert len(frames) > 1
+    assert all(f["type"] == "messages" for f in frames)
+    assert [m["offset"] for f in frames for m in f["items"]] == list(range(6))
+    assert batch.count == 6
+    assert all(len(text) <= 5_000 or len(json.loads(text)["items"]) == 1 for text in batch.frames)
+
+
+def test_encode_batch_sends_an_oversized_message_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(stream_api, "FRAME_MAX_BYTES", 1_000)
+    queue: BoundedDropQueue[Any] = BoundedDropQueue()
+    queue.put(FakeMessage(offset=0, value=b"a"))
+    queue.put(FakeMessage(offset=1, value=b"x" * 5_000))
+    queue.put(FakeMessage(offset=2, value=b"b"))
+
+    frames = [json.loads(t) for t in stream_api.encode_batch(queue).frames]
+
+    assert [[m["offset"] for m in f["items"]] for f in frames] == [[0], [1], [2]]
 
 
 def test_encode_batch_of_an_empty_queue_has_no_frames() -> None:
