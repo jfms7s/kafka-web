@@ -8,13 +8,16 @@ So: only local Host headers are served (TrustedHostMiddleware), and unsafe metho
 handshakes are refused unless their Origin is the request's own origin. "Local" is not enough:
 another local process (a dev server, a notebook) on another port is another origin. Requests
 without an Origin (curl, same-origin GETs) are allowed.
+
+Every HTTP response also forbids framing (`X-Frame-Options: DENY`, CSP `frame-ancestors 'none'`),
+so no other page can embed the UI and clickjack its one-click actions (connect, disconnect).
 """
 
 from urllib.parse import SplitResult, urlsplit
 
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 UNSAFE_METHODS = frozenset({"POST", "PUT", "DELETE", "PATCH"})
@@ -89,3 +92,28 @@ class LocalOriginMiddleware:
             await response(scope, receive, send)
             return
         await self.app(scope, receive, send)
+
+
+class NoFramingMiddleware:
+    """Add `X-Frame-Options: DENY` and CSP `frame-ancestors 'none'` to every HTTP response.
+
+    The CSP is deliberately limited to `frame-ancestors`, so it cannot block anything the UI
+    itself loads. WebSocket scopes pass through untouched.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Frame-Options"] = "DENY"
+                headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)

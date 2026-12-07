@@ -181,3 +181,31 @@ def test_safe_methods_ignore_origin(app):
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         response = client.get("/api/clusters", headers={"Origin": "http://evil.example"})
     assert response.status_code == 200
+
+
+def assert_cannot_be_framed(response) -> None:
+    assert response.headers["x-frame-options"] == "DENY"
+    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+
+
+def test_api_response_forbids_framing(app):
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        response = client.get("/api/status")
+    assert response.status_code == 200
+    assert_cannot_be_framed(response)
+
+
+def test_foreign_origin_403_forbids_framing(app):
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        response = client.post(
+            "/api/clusters", json=BODY, headers={"Origin": "http://evil.example"}
+        )
+    assert response.status_code == 403
+    assert_cannot_be_framed(response)
+
+
+def test_foreign_host_400_forbids_framing(app):
+    with TestClient(app, base_url="http://evil.example") as client:
+        response = client.get("/api/status")
+    assert response.status_code == 400
+    assert_cannot_be_framed(response)

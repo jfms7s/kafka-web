@@ -44,6 +44,10 @@ The server binds `127.0.0.1` only. Open <http://127.0.0.1:8000> (prod) or <http:
   page (`Origin` matches the `Host`). Together this defends against DNS rebinding and cross-site
   requests from other web pages in your browser. There is no login: anyone who can reach
   `127.0.0.1:8000` as you can use your clusters.
+- Other web pages cannot frame the UI: every backend response sends `X-Frame-Options: DENY` and
+  `Content-Security-Policy: frame-ancestors 'none'`, which stops clickjacking of one-click actions
+  such as connect and disconnect. This protects prod mode (`./start.sh prod`) only; in dev mode the
+  page is served by Vite, which does not send these headers.
 - Secrets (SASL password) live **only** in the OS keyring (service `kafka-web`, user
   `<cluster>:sasl_password`). There is no plaintext fallback: without a usable keyring, saving a
   cluster with a password fails with a clear error. No endpoint returns a secret and none is logged.
