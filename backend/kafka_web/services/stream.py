@@ -26,7 +26,7 @@ from confluent_kafka.admin import AdminClient
 from pydantic import BaseModel, Field
 
 from kafka_web.errors import AppError
-from kafka_web.kafka.client_config import consumer_config
+from kafka_web.kafka.client_config import consumer_config, consumer_isolation_level
 from kafka_web.kafka.consumer import (
     SETUP_BUDGET_S,
     Budget,
@@ -214,6 +214,7 @@ class StreamWorker(threading.Thread):
         """Assign the start positions; False (or `_Stopped`) when stopped during setup."""
         budget = _SlicedBudget(self.stop_event)
         params, topic = self._params, self._topic
+        isolation = consumer_isolation_level(self._config())
         partitions = self._retrying(
             lambda b: partition_ids(consumer, topic, params.partition, b), budget
         )
@@ -221,7 +222,7 @@ class StreamWorker(threading.Thread):
             starts = dict.fromkeys(partitions, OFFSET_END)
         else:
             marks = self._retrying(
-                lambda b: fetch_watermarks(self._admin, topic, partitions, b), budget
+                lambda b: fetch_watermarks(self._admin, topic, partitions, b, isolation), budget
             )
             lookup = None
             if params.start == "timestamp":

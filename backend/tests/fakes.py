@@ -95,9 +95,11 @@ class FakeOffsetsAdmin:
         self.call_cost = call_cost
         self.error = error
         self.requests: list[tuple[float | None, str, list[int]]] = []
+        self.isolation_levels: list[Any] = []  # per request; None when not passed
 
     def list_offsets(self, specs: dict, request_timeout: float | None = None, **kwargs: Any):
         kinds = {type(spec).__name__ for spec in specs.values()}
+        self.isolation_levels.append(kwargs.get("isolation_level"))
         self.requests.append(
             (request_timeout, "+".join(sorted(kinds)), [t.partition for t in specs])
         )

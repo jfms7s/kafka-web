@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from confluent_kafka import IsolationLevel
 
 from kafka_web.config.models import ClusterConfig
 from kafka_web.kafka.client_config import (
@@ -8,6 +9,7 @@ from kafka_web.kafka.client_config import (
     base_config,
     build_client_config,
     consumer_config,
+    consumer_isolation_level,
     producer_config,
     snapshot_consumer_config,
 )
@@ -199,3 +201,17 @@ def test_snapshot_consumer_config_bounds_prefetch_and_the_stream_consumer_does_n
     stream = consumer_config(base, partition_eof=False)
     assert "queued.max.messages.kbytes" not in stream
     assert stream["queued.min.messages"] == "7"  # only the user's own setting
+
+
+@pytest.mark.parametrize(
+    ("conf", "expected"),
+    [
+        ({}, IsolationLevel.READ_COMMITTED),
+        ({"isolation.level": "read_committed"}, IsolationLevel.READ_COMMITTED),
+        ({"isolation.level": "read_uncommitted"}, IsolationLevel.READ_UNCOMMITTED),
+    ],
+)
+def test_consumer_isolation_level_follows_the_config_and_defaults_to_read_committed(
+    conf: dict[str, str], expected: IsolationLevel
+) -> None:
+    assert consumer_isolation_level(conf) == expected

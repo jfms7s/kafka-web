@@ -1,7 +1,7 @@
 from typing import Any
 
 import pytest
-from confluent_kafka import KafkaError, KafkaException
+from confluent_kafka import IsolationLevel, KafkaError, KafkaException
 
 from kafka_web.errors import BrokerError, KafkaTimeout, NotFound, ValidationFailed
 from kafka_web.services.consume import POLL_SLICE_S, SnapshotParams, consume_snapshot
@@ -558,3 +558,30 @@ def test_the_first_event_is_waited_for_then_the_rest_is_drained_without_waiting(
     assert [m.offset for m in result] == [0, 1, 2, 3, 4]
     assert h.consumer.poll_timeouts == [POLL_SLICE_S, POLL_SLICE_S]  # idle slice, then the first
     assert set(h.consumer.consume_timeouts) == {0}
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({}, IsolationLevel.READ_COMMITTED),  # librdkafka's consumer default
+        ({"isolation.level": "read_uncommitted"}, IsolationLevel.READ_UNCOMMITTED),
+        ({"isolation.level": "read_committed"}, IsolationLevel.READ_COMMITTED),
+    ],
+)
+def test_the_end_offsets_are_looked_up_at_the_consumers_isolation_level(
+    extra: dict[str, str], expected: IsolationLevel
+) -> None:
+    # The high watermark is past an open transaction; the LSO (what a read_committed consumer
+    # can read up to) is not. A bound the consumer can never reach stalls the snapshot.
+    h = Harness(marks={0: (0, 5)}, script=msgs(0, 0, 5))
+
+    consume_snapshot(
+        {**CONF, **extra},
+        h.admin,
+        "orders",
+        SnapshotParams(start="latest"),
+        consumer_factory=h.factory,
+        clock=h.clock,
+    )
+
+    assert h.admin.isolation_levels == [None, expected]  # earliest (unaffected), then latest

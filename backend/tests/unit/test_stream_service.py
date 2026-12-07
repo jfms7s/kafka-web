@@ -3,7 +3,7 @@ import time
 from typing import Any
 
 import pytest
-from confluent_kafka import OFFSET_END, KafkaError, KafkaException
+from confluent_kafka import OFFSET_END, IsolationLevel, KafkaError, KafkaException
 from pydantic import ValidationError
 
 from kafka_web.errors import BrokerError, NotFound, ValidationFailed
@@ -175,11 +175,14 @@ def test_queue_is_thread_safe_under_concurrent_puts_and_drains() -> None:
 
 
 def start_worker(
-    consumers: LiveConsumers, params: StreamParams | None = None, topic: str = "orders"
+    consumers: LiveConsumers,
+    params: StreamParams | None = None,
+    topic: str = "orders",
+    conf: dict[str, str] | None = None,
 ) -> tuple[StreamWorker, BoundedDropQueue, threading.Event]:
     queue, stop = BoundedDropQueue(), threading.Event()
     worker = StreamWorker(
-        CONF,
+        conf or CONF,
         consumers.admin,
         topic,
         params or StreamParams(),
@@ -251,6 +254,27 @@ def test_offset_start_is_clamped_to_the_watermarks() -> None:
         stopped(worker, stop)
 
         assert consumer.assigned == [(2, expected)], offset
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({}, IsolationLevel.READ_COMMITTED),
+        ({"isolation.level": "read_uncommitted"}, IsolationLevel.READ_UNCOMMITTED),
+    ],
+)
+def test_the_high_watermark_is_looked_up_at_the_consumers_isolation_level(
+    extra: dict[str, str], expected: IsolationLevel
+) -> None:
+    consumers = LiveConsumers(marks={0: (0, 10)})
+    worker, _, stop = start_worker(
+        consumers, StreamParams(start="offset", offset=0, partition=0), conf={**CONF, **extra}
+    )
+
+    started(consumers)
+    stopped(worker, stop)
+
+    assert consumers.admin.isolation_levels == [None, expected]  # earliest, then latest
 
 
 def test_timestamp_start_waits_at_the_end_of_partitions_without_newer_messages() -> None:

@@ -180,3 +180,33 @@ def test_browsing_leaves_no_consumer_group(
 
     assert [g.group_id for g in groups.valid if g.group_id.startswith("kafka-web-")] == []
     assert groups.errors == []
+
+
+@over_every_broker
+def test_latest_returns_the_committed_tail_while_a_transaction_is_open(
+    api: TestClient, cluster: str, broker: Broker, topic_factory: Callable[..., str]
+) -> None:
+    # The high watermark sits past the open transaction's records, the last stable offset (what
+    # a read_committed consumer can read up to) before them. A `latest` snapshot that counted
+    # back from the high watermark would start inside the open transaction and return nothing.
+    topic = topic_factory(partitions=1)
+    producer = Producer(
+        {"bootstrap.servers": broker.setup_bootstrap, "transactional.id": f"kw-it-{topic}"}
+    )
+    producer.init_transactions(30)
+    producer.begin_transaction()
+    for i in range(5):
+        producer.produce(topic, key=f"c{i}".encode(), value=b"committed", partition=0)
+    producer.commit_transaction(30)
+    producer.begin_transaction()  # left open: never committed or aborted
+    for i in range(3):
+        producer.produce(topic, key=f"open{i}".encode(), value=b"pending", partition=0)
+    assert producer.flush(10) == 0
+
+    started = time.monotonic()
+    messages = snapshot(api, cluster, topic, start="latest", count=3, timeout=30)
+    elapsed = time.monotonic() - started
+
+    # The last stable offset is 6 (offset 5 is the commit marker): the last 3 offsets hold c3, c4.
+    assert keys(messages) == ["c3", "c4"]
+    assert elapsed < 5, f"the snapshot took {elapsed:.1f}s"

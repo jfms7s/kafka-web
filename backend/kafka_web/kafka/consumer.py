@@ -9,7 +9,7 @@ the metadata, watermark (through the admin client) and offsets-for-times calls.
 from collections.abc import Callable
 from typing import Protocol
 
-from confluent_kafka import Consumer, TopicPartition
+from confluent_kafka import Consumer, IsolationLevel, TopicPartition
 from confluent_kafka.admin import AdminClient, OffsetSpec
 
 from kafka_web.errors import AppError, KafkaTimeout, NotFound, ValidationFailed
@@ -92,17 +92,29 @@ def partition_ids(consumer: Consumer, topic: str, wanted: int | None, budget: Bu
 
 
 def fetch_watermarks(
-    admin: AdminClient, topic: str, partitions: list[int], budget: Budget
+    admin: AdminClient,
+    topic: str,
+    partitions: list[int],
+    budget: Budget,
+    isolation_level: IsolationLevel,
 ) -> dict[int, tuple[int, int]]:
     """`{partition: (low, high)}` from two batched `list_offsets` requests, sent together.
 
     One round trip for all partitions, where the consumer's `get_watermark_offsets` costs one per
-    partition. `earliest` is the log start offset and `latest` the high watermark (the admin's
-    default isolation level is read_uncommitted), the same numbers that call returns.
+    partition. `earliest` is the log start offset. `latest` is looked up at `isolation_level`, which
+    must be the one the reading consumer runs at (`consumer_isolation_level` of its config): the
+    high watermark for read_uncommitted, the last stable offset for read_committed, which is
+    where such a consumer's reads end. A bound past the LSO would never be reached while a
+    transaction is open.
     """
     wait = budget.call_timeout()
     lows = request_offsets(admin, {(topic, p): OffsetSpec.earliest() for p in partitions}, wait)
-    highs = request_offsets(admin, {(topic, p): OffsetSpec.latest() for p in partitions}, wait)
+    highs = request_offsets(
+        admin,
+        {(topic, p): OffsetSpec.latest() for p in partitions},
+        wait,
+        isolation_level=isolation_level,
+    )
     low_of, high_of = resolve_offsets(lows, wait), resolve_offsets(highs, wait)
     marks: dict[int, tuple[int, int]] = {}
     for p in partitions:

@@ -20,6 +20,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from confluent_kafka import IsolationLevel
+
 from kafka_web.config.models import ClusterConfig, loads_code
 from kafka_web.kafka.timeouts import MESSAGE_TIMEOUT_MS, SOCKET_CONNECTION_SETUP_TIMEOUT_MS
 
@@ -111,6 +113,16 @@ def consumer_config(
     if error_cb is not None:
         conf["error_cb"] = error_cb
     return conf
+
+
+def consumer_isolation_level(conf: dict[str, Any]) -> IsolationLevel:
+    """The isolation level a consumer built from `conf` reads at (librdkafka's default:
+    read_committed), so offsets looked up for it through the admin client agree with what it
+    can actually fetch."""
+    level = str(conf.get("isolation.level", "read_committed")).strip().lower()
+    if level == "read_uncommitted":
+        return IsolationLevel.READ_UNCOMMITTED
+    return IsolationLevel.READ_COMMITTED
 
 
 def snapshot_consumer_config(base: dict[str, str], *, count: int) -> dict[str, Any]:

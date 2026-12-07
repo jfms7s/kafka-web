@@ -15,7 +15,7 @@ from confluent_kafka import Consumer, KafkaError, TopicPartition
 from confluent_kafka.admin import AdminClient
 from pydantic import BaseModel, Field
 
-from kafka_web.kafka.client_config import snapshot_consumer_config
+from kafka_web.kafka.client_config import consumer_isolation_level, snapshot_consumer_config
 from kafka_web.kafka.consumer import (
     SETUP_BUDGET_S,
     Budget,
@@ -115,7 +115,7 @@ def consume_snapshot(
     conf = snapshot_consumer_config(client_config, count=params.count)
     consumer = mapped_kafka_call(lambda: consumer_factory(conf))
     try:
-        return _snapshot(consumer, admin, topic, params, clock)
+        return _snapshot(consumer, conf, admin, topic, params, clock)
     finally:
         with contextlib.suppress(Exception):  # a failing close must not mask the real outcome
             consumer.close()
@@ -123,6 +123,7 @@ def consume_snapshot(
 
 def _snapshot(
     consumer: Consumer,
+    consumer_conf: dict[str, Any],
     admin: AdminClient,
     topic: str,
     params: SnapshotParams,
@@ -130,7 +131,8 @@ def _snapshot(
 ) -> list[MessageView]:
     setup = Budget(SETUP_BUDGET_S, clock)
     partitions = partition_ids(consumer, topic, params.partition, setup)
-    watermarks = fetch_watermarks(admin, topic, partitions, setup)
+    isolation = consumer_isolation_level(consumer_conf)
+    watermarks = fetch_watermarks(admin, topic, partitions, setup, isolation)
     lookup = None
     if params.start == "timestamp":
         assert params.timestamp is not None  # validate_start
