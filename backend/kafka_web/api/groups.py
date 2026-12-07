@@ -4,7 +4,7 @@ from dataclasses import asdict
 from typing import Annotated, Literal, Self
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from kafka_web.api.deps import (
     AdminDep,
@@ -72,6 +72,16 @@ class CreateGroupRequest(BaseModel):
     group_id: str = Field(min_length=1, max_length=255)
     topic: str = Field(min_length=1)
     start: Literal["earliest", "latest"]
+
+    @field_validator("group_id")
+    @classmethod
+    def _addressable(cls, group_id: str) -> str:
+        """Refuse ids the group routes could never reach again (`{group}` is one path segment)."""
+        if "/" in group_id:
+            raise ValidationFailed("group_id: must not contain '/'", field="group_id")
+        if group_id in (".", ".."):
+            raise ValidationFailed("group_id: '.' and '..' are not allowed", field="group_id")
+        return group_id
 
 
 class CreatedGroupView(BaseModel):
