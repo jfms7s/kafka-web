@@ -43,9 +43,14 @@ def group_id(kafka_plaintext: str) -> Iterator[str]:
 
 
 class ActiveMember:
-    """A real subscribing consumer polling in a thread; `stop()` is idempotent."""
+    """A real subscribing consumer polling in a thread; `stop()` is idempotent.
 
-    def __init__(self, bootstrap: str, group: str, topic: str):
+    `config` adds client properties, for example `{"group.protocol": "consumer"}`.
+    """
+
+    def __init__(
+        self, bootstrap: str, group: str, topic: str, config: dict[str, Any] | None = None
+    ):
         self._stop = threading.Event()
         self._consumer = Consumer(
             {
@@ -53,6 +58,7 @@ class ActiveMember:
                 "group.id": group,
                 "enable.auto.commit": False,
                 "auto.offset.reset": "earliest",
+                **(config or {}),
             }
         )
         self._consumer.subscribe([topic])
@@ -72,11 +78,12 @@ class ActiveMember:
 
 
 @pytest.fixture
-def active_member(kafka_plaintext: str) -> Iterator[Callable[[str, str], ActiveMember]]:
+def active_member(kafka_plaintext: str) -> Iterator[Callable[..., ActiveMember]]:
+    """`start(group, topic, config=None) -> ActiveMember`; every member is stopped afterwards."""
     started: list[ActiveMember] = []
 
-    def start(group: str, topic: str) -> ActiveMember:
-        member = ActiveMember(kafka_plaintext, group, topic)
+    def start(group: str, topic: str, config: dict[str, Any] | None = None) -> ActiveMember:
+        member = ActiveMember(kafka_plaintext, group, topic, config)
         started.append(member)
         return member
 
@@ -221,7 +228,7 @@ def test_active_group_refuses_reset_and_delete_until_stopped(
     cluster: str,
     topic: str,
     group_id: str,
-    active_member: Callable[[str, str], ActiveMember],
+    active_member: Callable[..., ActiveMember],
 ) -> None:
     member = active_member(group_id, topic)
     stable = wait_for_state(api, cluster, group_id, "stable")
@@ -245,13 +252,54 @@ def test_active_group_refuses_reset_and_delete_until_stopped(
     assert api.get(f"/api/clusters/{cluster}/groups/{group_id}").status_code == 404
 
 
+def test_consumer_protocol_group_refuses_reset_and_delete_until_stopped(
+    api: TestClient,
+    cluster: str,
+    topic: str,
+    group_id: str,
+    active_member: Callable[..., ActiveMember],
+    broker_major: int,
+) -> None:
+    """A KIP-848 group (`group.protocol=consumer`, GA from Kafka 4.0). The broker owns the
+    session and heartbeat timeouts under that protocol, so the member sets neither."""
+    if broker_major < 4:
+        pytest.skip("the consumer group protocol needs a 4.x broker (set KAFKA_IT_IMAGE)")
+    member = active_member(group_id, topic, {"group.protocol": "consumer"})
+    stable = wait_for_state(api, cluster, group_id, "stable")
+    listed = api.get(f"/api/clusters/{cluster}/groups", params={"filter": group_id}).json()
+
+    assert stable["type"] == "consumer"
+    assert len(stable["members"]) == 1
+    assert stable["members"][0]["assignments"] == [{"topic": topic, "partition": 0}]
+    assert [(g["group_id"], g["type"]) for g in listed["groups"]] == [(group_id, "consumer")]
+
+    blocked_reset = reset(api, cluster, group_id, topic, "latest")
+    blocked_delete = api.delete(
+        f"/api/clusters/{cluster}/groups/{group_id}", params={"confirm": group_id}
+    )
+
+    assert blocked_reset.status_code == 409
+    assert blocked_reset.json()["code"] == "group_not_empty"
+    assert blocked_delete.status_code == 409
+    assert blocked_delete.json()["code"] == "group_not_empty"
+
+    member.stop()
+    wait_for_state(api, cluster, group_id, "empty")
+    reset_after = reset(api, cluster, group_id, topic, "latest")
+    assert reset_after.status_code == 200, reset_after.text
+    assert total_lag(reset_after.json()) == 0
+    deleted = api.delete(f"/api/clusters/{cluster}/groups/{group_id}", params={"confirm": group_id})
+    assert deleted.status_code == 204
+    assert api.get(f"/api/clusters/{cluster}/groups/{group_id}").status_code == 404
+
+
 def test_broker_rejection_of_a_group_that_just_became_active_is_409(
     api: TestClient,
     cluster: str,
     topic: str,
     group_id: str,
     kafka_plaintext: str,
-    active_member: Callable[[str, str], ActiveMember],
+    active_member: Callable[..., ActiveMember],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The race: the group looked EMPTY, a consumer joined, then the write reached the broker."""
