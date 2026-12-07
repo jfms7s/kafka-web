@@ -422,6 +422,56 @@ def test_update_failed_rollback_keeps_the_original_error(
     assert not (root / "truststores" / "stg-eu.pem").exists()
 
 
+def make_pem_unreadable(monkeypatch, pem_path: Path) -> None:
+    # A PermissionError from the read rather than chmod 000, so this also holds when run as root.
+    real_read_bytes = Path.read_bytes
+
+    def denied(self):
+        if self == pem_path:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+
+
+@pytest.mark.parametrize("failing_write", ["pem", "yaml"])
+def test_update_refuses_to_replace_an_unreadable_pem(
+    store: ClusterStore,
+    root: Path,
+    certs: CertBundle,
+    memory_keyring: MemoryKeyring,
+    monkeypatch,
+    failing_write: str,
+):
+    # A rollback could not restore an old PEM it cannot read, so nothing may be written at all.
+    store.create(sasl_ssl(certs))
+    pem_path = root / "truststores" / "stg-eu.pem"
+    yaml_before = yaml_text(root)
+    pem_before = pem_path.read_bytes()
+    make_pem_unreadable(monkeypatch, pem_path)
+    if failing_write == "pem":
+
+        def disk_full(name, pem):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(store, "_write_pem", disk_full)
+    else:
+        fail_yaml_writes(monkeypatch, store)
+
+    with pytest.raises(ConfigFileInvalid) as exc:
+        store.update(
+            "stg-eu",
+            sasl_ssl(certs, sasl_password="new", truststore_base64=jks_b64(certs, leaf=True)),
+        )
+
+    assert exc.value.code == "config_file_invalid"
+    assert "truststores/stg-eu.pem" in exc.value.message
+    monkeypatch.undo()
+    assert yaml_text(root) == yaml_before
+    assert pem_path.read_bytes() == pem_before
+    assert memory_keyring.data == {("kafka-web", "stg-eu:sasl_password"): SASL_SECRET}
+
+
 def test_update_rename_rejected(store: ClusterStore):
     store.create(plaintext("old"))
     with pytest.raises(ValidationFailed) as exc:

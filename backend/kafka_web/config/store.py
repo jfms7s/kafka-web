@@ -83,12 +83,21 @@ def _write_atomic(path: Path, content: str | bytes) -> None:
         raise
 
 
-def _read_if_readable(path: Path) -> bytes | None:
-    """The file's bytes, or None when it is missing or unreadable (nothing to restore)."""
+def _read_for_restore(path: Path, label: str) -> bytes | None:
+    """The file's bytes, or None when it does not exist (a rollback then removes it).
+
+    A file that exists but cannot be read raises ConfigFileInvalid instead: a rollback could not
+    put it back, so the caller must refuse to replace it before writing anything.
+    """
     try:
         return path.read_bytes()
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise ConfigFileInvalid(
+            f"{label} cannot be read ({exc.strerror or exc}), so it cannot be safely replaced. "
+            "Fix its permissions or remove it, then try again"
+        ) from None
 
 
 def _ensure_private_dir(path: Path) -> None:
@@ -247,7 +256,9 @@ class ClusterStore:
             cfg, pem, password = self.materialize(inp, existing=existing)
             pem_path = self._pem_path(name)
             # Snapshot what the writes below replace, so a failed YAML write can put it back.
-            old_pem = _read_if_readable(pem_path) if pem is not None else None
+            old_pem = (
+                _read_for_restore(pem_path, self._pem_relpath(name)) if pem is not None else None
+            )
             old_password = self._secrets.get(name) if password is not None else None
             try:
                 if pem is not None:
