@@ -37,12 +37,21 @@ from kafka_web.kafka.errors import call_with_timeout, map_kafka_exception
 from kafka_web.services.offsets import INT32_MAX, INT64_MAX, plan_start_offsets
 
 QUEUE_SIZE = 1000
+# The queue also holds at most this many payload bytes (keys, values, headers). The count bound
+# alone allowed ~1.4 GB of raw messages on a topic of large records; 64 MiB keeps a stream's raw
+# backlog small next to the ~4 GB a workstation may have free, and still holds 1000 messages
+# of up to ~64 KiB, so ordinary topics never hit it.
+QUEUE_MAX_BYTES = 64 * 1024 * 1024
 POLL_INTERVAL_S = 0.5
 # Setup calls (metadata, watermarks, offsets-for-times) share SETUP_BUDGET_S, but each attempt
 # waits at most SETUP_SLICE_S and timed-out attempts are retried: between slices the stop event
 # is checked, so a client leaving during a slow setup is honoured within about a second.
 SETUP_SLICE_S = 1.0
 PROBE_TIMEOUT_S = 2.0  # how long an _ALL_BROKERS_DOWN report is double-checked with a metadata call
+# How long a stop can take to be honoured once the worker is in its loop: a poll in flight, then
+# a probe that cannot be interrupted (the poll that reported the error has already returned).
+# The WebSocket bridge derives its join timeout from this.
+WORST_CASE_STOP_S = POLL_INTERVAL_S + PROBE_TIMEOUT_S
 _RETRYABLE_SETUP_CODES = {"kafka_timeout", "broker_unreachable"}
 # Client-level errors (broker connections, authentication) never come out of `poll()`: librdkafka
 # hands them to the `error_cb`, which it calls while serving `poll()` on the worker thread. These
@@ -91,31 +100,55 @@ class _SlicedBudget(Budget):
         return min(SETUP_SLICE_S, super().call_timeout())
 
 
+def message_size(msg: Message) -> int:
+    """The payload bytes a queued message holds: key, value and headers."""
+    size = len(msg.key() or b"") + len(msg.value() or b"")
+    for name, value in msg.headers() or []:
+        size += len(name) + len(value or b"")
+    return size
+
+
 class BoundedDropQueue[T]:
-    """Thread-safe FIFO of at most `maxsize` items; when full, `put` drops the oldest.
+    """Thread-safe FIFO bounded by item count (`maxsize`) and by size (`max_bytes`, summing
+    `size_of` over the items); when either bound would be exceeded, `put` drops the oldest.
+    A single item over `max_bytes` is still kept, alone: the newest item is never dropped.
 
     The worker queues raw consumer messages: decoding is left to whoever drains, so the messages
     dropped on overflow (most of them, when replaying a backlog) are never decoded.
     """
 
-    def __init__(self, maxsize: int = QUEUE_SIZE):
-        self._items: deque[T] = deque()
+    def __init__(
+        self,
+        maxsize: int = QUEUE_SIZE,
+        max_bytes: int = QUEUE_MAX_BYTES,
+        size_of: Callable[[T], int] = message_size,
+    ):
+        self._items: deque[tuple[T, int]] = deque()
         self._maxsize = maxsize
+        self._max_bytes = max_bytes
+        self._size_of = size_of
+        self._bytes = 0
         self._dropped = 0
         self._lock = threading.Lock()
 
     def put(self, item: T) -> None:
+        size = self._size_of(item)
         with self._lock:
-            if len(self._items) >= self._maxsize:
-                self._items.popleft()
+            while self._items and (
+                len(self._items) >= self._maxsize or self._bytes + size > self._max_bytes
+            ):
+                self._bytes -= self._items.popleft()[1]
                 self._dropped += 1
-            self._items.append(item)
+            self._items.append((item, size))
+            self._bytes += size
 
     def drain(self, max_items: int = 100) -> tuple[list[T], int]:
         """Up to `max_items` oldest items, and how many were dropped since the last drain."""
         with self._lock:
             count = min(max_items, len(self._items))
-            items = [self._items.popleft() for _ in range(count)]
+            taken = [self._items.popleft() for _ in range(count)]
+            self._bytes -= sum(size for _, size in taken)
+            items = [item for item, _ in taken]
             dropped, self._dropped = self._dropped, 0
         return items, dropped
 
@@ -205,6 +238,19 @@ class StreamWorker(threading.Thread):
         if self.stop_event.is_set():
             return False
         tps = [TopicPartition(topic, p, offset) for p, offset in starts.items()]
+        # librdkafka only calls `error_cb` while serving `poll`, never inside the setup calls
+        # above, so an error from a hiccup during setup is still queued. Serve it now and drop
+        # it: setup reached the brokers, so it is stale (a real failure reports again during
+        # the real polls). Nothing is assigned yet, so this poll cannot return a message, but
+        # librdkafka can return a consumer-level error message (for example a group
+        # authorization failure) that it may not repeat: that one ends the stream, as in
+        # `_poll`. Errors queued during or after `assign()` are not covered: they surface on
+        # the first real poll and go through `_confirm_client_error` like any other.
+        msg = call_with_timeout(lambda: consumer.poll(0))
+        err = msg.error() if msg is not None else None
+        if err is not None and err.code() != KafkaError._PARTITION_EOF:
+            raise map_kafka_exception(err)
+        self._client_error = None
         call_with_timeout(lambda: consumer.assign(tps))
         return True
 
@@ -232,6 +278,8 @@ class StreamWorker(threading.Thread):
         """Raise the reported client error, unless it was a transient all-brokers-down."""
         error = self._client_error
         assert error is not None
+        if self.stop_event.is_set():
+            return  # leaving anyway: do not start a probe that cannot be interrupted
         if error.code() == KafkaError._ALL_BROKERS_DOWN:
             try:
                 consumer.list_topics(self._topic, timeout=PROBE_TIMEOUT_S)

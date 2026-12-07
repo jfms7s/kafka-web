@@ -9,7 +9,6 @@ from pydantic import ValidationError
 from kafka_web.errors import BrokerError, NotFound, ValidationFailed
 from kafka_web.kafka.consumer import validate_start
 from kafka_web.services import stream as stream_service
-from kafka_web.services.decode import MessageView, to_message_view
 from kafka_web.services.stream import BoundedDropQueue, StreamParams, StreamWorker
 from tests.fakes import ErrorEvent, FakeMessage, LiveConsumers, LiveFakeConsumer, eof
 
@@ -17,8 +16,8 @@ CONF = {"bootstrap.servers": "b1:9092"}
 POLL_S = 0.1
 
 
-def view(offset: int) -> MessageView:
-    return to_message_view(FakeMessage(offset=offset, value=f"v{offset}".encode()))
+def view(offset: int) -> FakeMessage:
+    return FakeMessage(offset=offset, value=f"v{offset}".encode())
 
 
 # --- StreamParams -----------------------------------------------------------------------------
@@ -58,7 +57,7 @@ def test_queue_drops_oldest_when_full_and_counts_drops() -> None:
 
     items, dropped = queue.drain()
 
-    assert [m.offset for m in items] == [2, 3, 4]
+    assert [m.offset() for m in items] == [2, 3, 4]
     assert dropped == 2
 
 
@@ -69,8 +68,9 @@ def test_queue_drop_counter_resets_per_drain() -> None:
     assert queue.drain()[1] == 1
 
     assert queue.drain() == ([], 0)
-    queue.put(view(2))
-    assert queue.drain() == ([view(2)], 0)
+    last = view(2)
+    queue.put(last)
+    assert queue.drain() == ([last], 0)
 
 
 def test_queue_drain_takes_at_most_max_items_in_order() -> None:
@@ -81,8 +81,8 @@ def test_queue_drain_takes_at_most_max_items_in_order() -> None:
     first, _ = queue.drain(max_items=2)
     rest, _ = queue.drain(max_items=100)
 
-    assert [m.offset for m in first] == [0, 1]
-    assert [m.offset for m in rest] == [2, 3, 4]
+    assert [m.offset() for m in first] == [0, 1]
+    assert [m.offset() for m in rest] == [2, 3, 4]
 
 
 def test_queue_default_capacity_is_1000() -> None:
@@ -93,6 +93,45 @@ def test_queue_default_capacity_is_1000() -> None:
 
     items, dropped = queue.drain(max_items=5000)
     assert (len(items), dropped) == (1000, 1)
+
+
+def test_queue_drops_oldest_when_the_byte_bound_is_hit_first() -> None:
+    queue: BoundedDropQueue[FakeMessage] = BoundedDropQueue(maxsize=100, max_bytes=10)
+    for i in range(5):
+        queue.put(FakeMessage(offset=i, key=b"k", value=b"1234"))  # 5 bytes each: two fit
+
+    items, dropped = queue.drain()
+
+    assert [m.offset() for m in items] == [3, 4]
+    assert dropped == 3
+
+
+def test_queue_byte_bound_frees_room_when_drained() -> None:
+    queue: BoundedDropQueue[FakeMessage] = BoundedDropQueue(max_bytes=10)
+    queue.put(FakeMessage(offset=0, value=b"x" * 6))
+    assert queue.drain()[0]
+    queue.put(FakeMessage(offset=1, value=b"x" * 6))
+
+    items, dropped = queue.drain()
+
+    assert ([m.offset() for m in items], dropped) == ([1], 0)
+
+
+def test_queue_keeps_a_single_oversized_message_alone() -> None:
+    queue: BoundedDropQueue[FakeMessage] = BoundedDropQueue(max_bytes=10)
+    queue.put(FakeMessage(offset=0, value=b"x"))
+    queue.put(FakeMessage(offset=1, value=b"x" * 50))
+
+    items, dropped = queue.drain()
+
+    assert [m.offset() for m in items] == [1]
+    assert dropped == 1
+
+
+def test_message_size_counts_key_value_and_headers() -> None:
+    msg = FakeMessage(key=b"kk", value=b"vvv", headers=[("h1", b"xxxx"), ("h2", None)])
+    assert stream_service.message_size(msg) == 2 + 3 + (2 + 4) + (2 + 0)
+    assert stream_service.message_size(FakeMessage()) == 0
 
 
 def test_queue_is_thread_safe_under_concurrent_puts_and_drains() -> None:
@@ -253,7 +292,10 @@ def test_polls_use_the_poll_interval() -> None:
     stopped(worker, stop)
 
     assert consumer.poll_timeouts
-    assert set(consumer.poll_timeouts) == {POLL_S}
+    # One poll(0) before assign serves the errors queued during setup; the rest use the interval.
+    assert consumer.poll_timeouts[0] == 0
+    assert set(consumer.poll_timeouts[1:]) == {POLL_S}
+    assert consumer.calls.index("poll") < consumer.calls.index("assign")
 
 
 def test_stop_event_ends_the_loop_within_one_poll_interval_and_closes_consumer() -> None:
@@ -380,9 +422,12 @@ def test_all_brokers_down_ends_the_stream_when_the_brokers_stay_unreachable() ->
     worker, _, _ = start_worker(consumers)
     consumer = started(consumers)
 
+    setup_probes = len(consumer.metadata_timeouts)
     consumer.failing_metadata_calls = 1000  # the outage is real: the probe cannot get metadata
     consumer.feed(ErrorEvent(KafkaError(KafkaError._ALL_BROKERS_DOWN)))
     worker.join(timeout=2)
+
+    assert consumer.metadata_timeouts[setup_probes:] == [stream_service.PROBE_TIMEOUT_S]
 
     assert not worker.is_alive()
     assert worker.error is not None
@@ -398,12 +443,58 @@ def test_transient_all_brokers_down_does_not_end_the_stream() -> None:
     worker, queue, stop = start_worker(consumers)
     consumer = started(consumers)
 
+    setup_probes = len(consumer.metadata_timeouts)
     consumer.feed(ErrorEvent(KafkaError(KafkaError._ALL_BROKERS_DOWN)), FakeMessage(offset=7))
     messages = wait_for(queue, 1)
+
+    assert consumer.metadata_timeouts[setup_probes:] == [stream_service.PROBE_TIMEOUT_S]
 
     assert worker.is_alive()
     stopped(worker, stop)
     assert [m.offset() for m in messages] == [7]
+    assert worker.error is None
+
+
+def test_client_error_reported_during_setup_does_not_end_a_stream_whose_setup_succeeded() -> None:
+    """A fatal-looking error_cb report during the setup calls is stale once setup went through."""
+
+    # Queued during the setup calls, served only by a poll, as librdkafka does.
+    consumers = LiveConsumers(setup_errors=[KafkaError(KafkaError.SASL_AUTHENTICATION_FAILED)])
+    worker, queue, stop = start_worker(consumers)
+    consumer = started(consumers)
+    consumer.feed(FakeMessage(offset=5))
+    messages = wait_for(queue, 1)
+
+    assert worker.is_alive()
+    stopped(worker, stop)
+    assert [m.offset() for m in messages] == [5]
+    assert worker.error is None
+
+
+def test_a_consumer_error_returned_by_the_pre_assign_poll_ends_the_stream() -> None:
+    """The poll that serves stale setup errors does not swallow a consumer-level error message."""
+    error = FakeMessage(error=KafkaError(KafkaError.GROUP_AUTHORIZATION_FAILED))
+    consumers = LiveConsumers(unassigned_poll_message=error)
+    worker, _, _ = start_worker(consumers)
+    worker.join(timeout=2)
+
+    assert not worker.is_alive()
+    assert worker.error is not None
+    assert worker.error.code == "authorization_failed"
+    assert consumers.created[0].assigned is None
+    assert consumers.created[0].closed
+
+
+def test_confirming_a_client_error_after_a_stop_does_not_probe() -> None:
+    consumer = LiveFakeConsumer(CONF)
+    stop = threading.Event()
+    worker = StreamWorker(CONF, "orders", StreamParams(), BoundedDropQueue(), stop)
+    worker._client_error = KafkaError(KafkaError._ALL_BROKERS_DOWN)
+    stop.set()
+
+    worker._confirm_client_error(consumer)
+
+    assert consumer.metadata_timeouts == []
     assert worker.error is None
 
 

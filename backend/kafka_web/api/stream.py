@@ -1,10 +1,11 @@
 """Live stream WebSocket (spec §4): bridges a live-stream worker thread to the browser.
 
-Frames sent: `{"type": "messages", "items": [...]}` (at most 100 per frame, flushed at least every
-100 ms), `{"type": "dropped", "count": n}` (the bounded queue overflowed), `{"type": "error",
-"code", "message"[, "field"]}` then close, and `{"type": "closed", "reason": "cluster_changed"}`
-then close 1001 when the cluster is edited, deleted or disconnected. The client may send the
-text `"stop"`; any other text is ignored.
+Frames sent: `{"type": "messages", "items": [...]}` (at most 100 per frame and about 4 Mi characters
+of JSON, unless one message alone is bigger; flushed at least every 100 ms), `{"type": "dropped",
+"count": n}` (the bounded queue overflowed, by count or by bytes), `{"type": "error", "code",
+"message"[, "field"]}` then close, and `{"type": "closed", "reason": "cluster_changed"}` then close
+1001 when the cluster is edited, deleted or disconnected. The client may send the text `"stop"`;
+any other text is ignored.
 
 The event loop never makes a librdkafka call and never decodes or serialises messages: the worker
 thread owns the consumer, and draining + decoding + JSON (`encode_batch`) as well as the blocking
@@ -29,14 +30,27 @@ from kafka_web.errors import AppError, BrokerError, validation_failed_from
 from kafka_web.kafka.consumer import validate_start
 from kafka_web.kafka.registry import ConnectionRegistry
 from kafka_web.services.decode import to_message_view
-from kafka_web.services.stream import BoundedDropQueue, StreamParams, StreamWorker
+from kafka_web.services.stream import (
+    WORST_CASE_STOP_S,
+    BoundedDropQueue,
+    StreamParams,
+    StreamWorker,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 100
 FLUSH_INTERVAL_S = 0.1
-JOIN_TIMEOUT_S = 2.0
+# A message frame is closed once its JSON passes this many characters (a single message bigger than
+# it goes alone). Characters, not UTF-8 bytes: non-ASCII is not escaped, so a frame can reach about
+# 4x this on the wire (~16 MiB). Building one frame blocks a thread for time proportional to its
+# size (~1 s for 291 MB) and the event loop sends it whole; this keeps both small and costs nothing
+# on normal topics.
+FRAME_MAX_CHARS = 4 * 1024 * 1024
+# The worker needs at most WORST_CASE_STOP_S to notice the stop; the margin covers closing the
+# consumer and thread scheduling.
+JOIN_TIMEOUT_S = WORST_CASE_STOP_S + 1.0
 
 _CLOSE_NORMAL = status.WS_1000_NORMAL_CLOSURE
 _CLOSE_GOING_AWAY = status.WS_1001_GOING_AWAY
@@ -93,10 +107,22 @@ def encode_batch(queue: BoundedDropQueue[Message], max_items: int = BATCH_SIZE) 
     frames = []
     if dropped:
         frames.append(json.dumps({"type": "dropped", "count": dropped}))
-    if raw:
-        items = ",".join(to_message_view(msg).model_dump_json() for msg in raw)
-        frames.append(f'{{"type":"messages","items":[{items}]}}')
+    items: list[str] = []
+    size = 0
+    for msg in raw:
+        item = to_message_view(msg).model_dump_json()
+        if items and size + len(item) > FRAME_MAX_CHARS:
+            frames.append(_messages_frame(items))
+            items, size = [], 0
+        items.append(item)
+        size += len(item)
+    if items:
+        frames.append(_messages_frame(items))
     return Batch(frames, len(raw))
+
+
+def _messages_frame(items: list[str]) -> str:
+    return f'{{"type":"messages","items":[{",".join(items)}]}}'
 
 
 def _error_end(exc: AppError, code: int) -> _End:
