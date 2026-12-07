@@ -177,6 +177,16 @@ The tests default `DOCKER_HOST` to your user's rootless podman socket,
 disable the Ryuk reaper. Pull the image beforehand (`podman pull apache/kafka:3.9.1`). Unit tests
 need neither Kafka nor a real keyring.
 
+Two broker images are supported: `apache/kafka:3.9.1`, the default and the one CI runs, and
+`apache/kafka:4.4.0`. Set `KAFKA_IT_IMAGE` to start every broker of a run from another image. The
+test for a group whose member uses the KIP-848 `consumer` group protocol runs only on 4.x and is
+skipped on 3.x. For example, the groups tests on 4.4.0:
+
+```bash
+podman pull apache/kafka:4.4.0
+cd backend && KAFKA_IT_IMAGE=apache/kafka:4.4.0 uv run pytest -m integration tests/integration/test_groups_it.py
+```
+
 ## Mutation testing
 
 [mutmut](https://github.com/boxed/mutmut) 3.10.0 (in the backend's `dev` group) mutates the
