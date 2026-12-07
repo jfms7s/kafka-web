@@ -6,6 +6,8 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "skipLibCheck": true,
+    /* No ambient @types: knip brings @types/node into node_modules, which is not for browser code. */
+    "types": [],
 
     /* Bundler mode */
     "moduleResolution": "bundler",

@@ -118,5 +118,5 @@ jobs:
           path: .quality
         continue-on-error: true
       - name: Code quality (report-only)
-        uses: jfms7s/eng-metrics-lab/action@961b196f18ec58c1fc42cdd0e7e000094a39f545 # v0
+        uses: jfms7s/eng-metrics-lab/action@961b196f18ec58c1fc42cdd0e7e000094a39f545 # v0.4.0
         continue-on-error: true
