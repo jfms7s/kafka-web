@@ -3,6 +3,7 @@ import { Link } from 'react-router'
 import {
   useClusters,
   useConnect,
+  useConnecting,
   useDeleteCluster,
   useDisconnect,
 } from '../api/hooks/clusters'
@@ -25,10 +26,11 @@ function StateChip({ cluster }: { cluster: ClusterView }) {
 
 export function ClusterManager() {
   const { data: clusters, error, isPending } = useClusters()
-  const connect = useConnect()
+  const toast = useToast()
+  const connect = useConnect(toast.error)
+  const connecting = useConnecting()
   const disconnect = useDisconnect()
   const remove = useDeleteCluster()
-  const toast = useToast()
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
 
   return (
@@ -74,8 +76,8 @@ export function ClusterManager() {
                 <button
                   type="button"
                   className={BUTTON}
-                  disabled={!cluster.usable || (connect.isPending && connect.variables === cluster.name)}
-                  onClick={() => connect.mutate(cluster.name, { onError: toast.error })}
+                  disabled={!cluster.usable || connecting.includes(cluster.name)}
+                  onClick={() => connect.mutate(cluster.name)}
                 >
                   Connect
                 </button>
