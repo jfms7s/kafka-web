@@ -218,15 +218,8 @@ def test_snapshot_and_stream_consumer_configs_bound_the_prefetch_queue():
     assert big["queued.min.messages"] == "5000"
     assert small["queued.max.messages.kbytes"] == "4096"
     assert small["enable.partition.eof"] == "true"
-    stream = stream_consumer_config(
-        {**base, "queued.max.messages.kbytes": "999999"}, error_cb=_on_error
-    )
-    assert stream["queued.max.messages.kbytes"] == "8192"  # a larger `extra` value is capped
-    smaller = {**base, "queued.max.messages.kbytes": "1024"}
-    assert (
-        stream_consumer_config(smaller, error_cb=_on_error)["queued.max.messages.kbytes"] == "1024"
-    )
-    assert snapshot_consumer_config(smaller, count=10)["queued.max.messages.kbytes"] == "1024"
+    stream = stream_consumer_config(base, error_cb=_on_error)
+    assert stream["queued.max.messages.kbytes"] == "8192"
     assert stream["queued.min.messages"] == "7"  # only the user's own setting
     assert stream["enable.partition.eof"] == "false"
     assert stream["error_cb"] is _on_error
@@ -244,3 +237,10 @@ def test_consumer_isolation_level_follows_the_config_and_defaults_to_read_commit
     conf: dict[str, str], expected: IsolationLevel
 ) -> None:
     assert consumer_isolation_level(conf) == expected
+
+
+def test_consumer_prefetch_cap_overrides_a_larger_base_value():
+    base = {"bootstrap.servers": "b1:9092", "queued.max.messages.kbytes": "999999"}
+    assert snapshot_consumer_config(base, count=10)["queued.max.messages.kbytes"] == "4096"
+    stream = stream_consumer_config(base, error_cb=_on_error)
+    assert stream["queued.max.messages.kbytes"] == "8192"

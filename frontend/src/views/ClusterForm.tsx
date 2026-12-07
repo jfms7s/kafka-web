@@ -452,7 +452,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
           <textarea
             {...props}
             rows={3}
-            placeholder="raw librdkafka properties"
+            placeholder="librdkafka tuning properties"
             value={form.extra}
             onChange={(e) => set('extra', e.target.value)}
             className={`${FORM_INPUT} font-mono text-xs`}
