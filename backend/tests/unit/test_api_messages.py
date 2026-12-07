@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -169,3 +170,37 @@ def test_lone_surrogate_and_deep_json_are_carried_as_text_in_the_snapshot(
     [message] = response.json()["messages"]
     assert message["value"]["is_json"] is True
     assert message["value"]["data"] == payload.decode()
+
+
+def test_hand_edit_of_clusters_yaml_applies_to_every_view_only_after_disconnect(
+    tmp_path: Path, memory_keyring: MemoryKeyring, calls: list
+) -> None:
+    store = ClusterStore(tmp_path / "cfg", SecretStore(memory_keyring))
+    store.create(
+        ClusterInput.model_validate({"name": "dev", "env": "dev", "bootstrap_servers": "b1:9092"})
+    )
+    fakes = Fakes()
+    fakes.on_list_topics = lambda admin: SimpleNamespace(topics={}, brokers={})
+    registry = ConnectionRegistry(store, admin_factory=fakes.admin, producer_factory=fakes.producer)
+    yaml_path = tmp_path / "cfg" / "clusters.yaml"
+
+    def used_by_snapshot() -> list[str]:
+        return [c["conf"]["bootstrap.servers"] for c in calls]
+
+    def used_by_topics() -> list[str]:
+        return [a.conf["bootstrap.servers"] for a in fakes.admins]
+
+    with TestClient(create_app(store=store, registry=registry), base_url=LOCAL) as client:
+        assert client.get("/api/clusters/dev/topics").status_code == 200  # connects with b1
+        yaml_path.write_text(yaml_path.read_text().replace("b1:9092", "b2:9092"))
+
+        client.get("/api/clusters/dev/topics/orders/messages")
+        client.get("/api/clusters/dev/topics")
+        assert used_by_snapshot() == ["b1:9092"]
+        assert used_by_topics() == ["b1:9092"]
+
+        assert client.post("/api/clusters/dev/disconnect").status_code == 204
+        client.get("/api/clusters/dev/topics/orders/messages")
+        client.get("/api/clusters/dev/topics")
+        assert used_by_snapshot() == ["b1:9092", "b2:9092"]
+        assert used_by_topics() == ["b1:9092", "b2:9092"]

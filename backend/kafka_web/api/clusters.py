@@ -6,7 +6,7 @@ from kafka_web.api.deps import ClusterManagerDep, RegistryDep, StoreDep
 from kafka_web.api.schemas import (
     CertView,
     ClusterView,
-    ConnectionTestResult,
+    ConnectionTestView,
     ConnectionView,
     StatusView,
 )
@@ -57,10 +57,10 @@ def create_cluster(
 @router.post("/clusters/test")
 def test_connection(
     inp: ClusterInput, clusters: ClusterManagerDep, existing: str | None = None
-) -> ConnectionTestResult:
+) -> ConnectionTestView:
     """Connectivity check from unsaved form values; `existing` supplies blank secrets (edit)."""
     clusters.test(inp, existing)
-    return ConnectionTestResult(ok=True)
+    return ConnectionTestView(ok=True)
 
 
 @router.get("/clusters/{name}")

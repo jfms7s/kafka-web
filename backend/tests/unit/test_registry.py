@@ -387,14 +387,14 @@ def test_connection_close_sets_events_and_flushes(fakes: Fakes):
     assert conn.streams == set()
 
 
-# --- client_config -----------------------------------------------------------------------------
+# --- _client_config (used by _open only) ---------------------------------------------------------
 
 
 def test_client_config_does_not_open_a_connection(
     store: ClusterStore, registry: ConnectionRegistry, fakes: Fakes, certs: CertBundle
 ):
     store.create(sasl_ssl(certs))
-    conf = registry.client_config("stg")
+    conf = registry._client_config("stg")
     assert conf["sasl.password"] == SASL_SECRET
     assert conf["socket.connection.setup.timeout.ms"] == "10000"
     assert "error_cb" not in conf
@@ -418,7 +418,7 @@ def test_client_config_forces_tls_verification_on_a_hand_edited_entry(
         )
     )
 
-    conf = registry.client_config("stg")
+    conf = registry._client_config("stg")
 
     assert conf["enable.ssl.certificate.verification"] == "true"
     assert conf["ssl.endpoint.identification.algorithm"] == "https"
@@ -430,7 +430,7 @@ def test_client_config_of_unusable_cluster_is_a_conflict(
     store.create(sasl_ssl(certs))
     memory_keyring.data.clear()
     with pytest.raises(Conflict) as info:
-        registry.client_config("stg")
+        registry._client_config("stg")
     assert info.value.code == "cluster_unusable"
 
 

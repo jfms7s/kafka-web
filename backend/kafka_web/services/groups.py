@@ -61,7 +61,7 @@ class GroupSummary:
 
 
 @dataclass(frozen=True)
-class MemberView:
+class Member:
     member_id: str
     client_id: str
     host: str
@@ -69,7 +69,7 @@ class MemberView:
 
 
 @dataclass(frozen=True)
-class OffsetView:
+class Offset:
     topic: str
     partition: int
     committed: int | None
@@ -89,12 +89,12 @@ class ResetTarget:
 
 
 @dataclass(frozen=True)
-class GroupDetailView:
+class GroupDetail:
     group_id: str
     state: str
     type: str
-    members: list[MemberView]
-    offsets: list[OffsetView]
+    members: list[Member]
+    offsets: list[Offset]
 
 
 def _enum_name(obj: Any, attribute: str) -> str:
@@ -206,7 +206,7 @@ def _committed_offsets(
 
 def _offset_views(
     admin: AdminClient, committed: dict[tuple[str, int], int], timeout: float
-) -> list[OffsetView]:
+) -> list[Offset]:
     """Committed offsets with the partitions' end offsets and the resulting lag."""
     ends = list_offsets(admin, {key: OffsetSpec.latest() for key in committed}, timeout)
     views = []
@@ -219,17 +219,15 @@ def _offset_views(
         known = offset if offset >= 0 else None
         end = end if end is not None and end >= 0 else None
         lag = None if known is None or end is None else max(0, end - known)
-        views.append(OffsetView(topic, partition, known, end, lag))
+        views.append(Offset(topic, partition, known, end, lag))
     return views
 
 
-def describe_group(
-    admin: AdminClient, group_id: str, timeout: float = ADMIN_CALL_S
-) -> GroupDetailView:
+def describe_group(admin: AdminClient, group_id: str, timeout: float = ADMIN_CALL_S) -> GroupDetail:
     description = _describe(admin, group_id, timeout)
     committed = _committed_offsets(admin, group_id, timeout)
     members = [
-        MemberView(
+        Member(
             member_id=m.member_id,
             client_id=m.client_id,
             host=m.host,
@@ -237,7 +235,7 @@ def describe_group(
         )
         for m in description.members
     ]
-    return GroupDetailView(
+    return GroupDetail(
         group_id=group_id,
         state=_enum_name(description, "state"),
         type=_enum_name(description, "type"),
@@ -452,7 +450,7 @@ def reset_offsets(
     partitions: Collection[int] | None = None,
     offsets: Mapping[int, int] | None = None,
     shift: int | None = None,
-) -> list[OffsetView]:
+) -> list[Offset]:
     """Commit the planned targets (see `preview_reset`); partitions not chosen are untouched."""
     plan = _plan_reset(
         admin,
@@ -472,9 +470,7 @@ def reset_offsets(
     except AppError:
         # The offsets are committed; only reading the end offsets failed. Report the reset as
         # done with the lag unknown rather than as a failure.
-        return [
-            OffsetView(t, p, offset, None, None) for (t, p), offset in sorted(committed.items())
-        ]
+        return [Offset(t, p, offset, None, None) for (t, p), offset in sorted(committed.items())]
 
 
 def _exists(admin: AdminClient, group_id: str, timeout: float) -> bool:

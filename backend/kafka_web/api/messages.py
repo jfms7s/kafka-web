@@ -3,27 +3,26 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request
-from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from kafka_web.api.deps import RegistryDep, WritableClusterDep, open_connection, require_confirm
+from kafka_web.api.schemas import (
+    BatchResultView,
+    MessageListView,
+    PublishedView,
+    PublishRequest,
+)
 from kafka_web.api.uploads import read_upload
 from kafka_web.errors import ValidationFailed
 from kafka_web.kafka.registry import ConnectionRegistry
 from kafka_web.kafka.timeouts import PUBLISH_FLUSH_S
 from kafka_web.services import publish as publishing
 from kafka_web.services.consume import SnapshotParams, consume_snapshot
-from kafka_web.services.decode import MessageView
-from kafka_web.services.offsets import INT32_MAX
 
 router = APIRouter()
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # spec §5: bulk files are at most 10 MB
 FLUSH_TIMEOUT_S = PUBLISH_FLUSH_S  # kept as a module attribute: tests patch it
-
-
-class MessageListView(BaseModel):
-    messages: list[MessageView]
 
 
 @router.get("/clusters/{name}/topics/{topic}/messages")
@@ -40,35 +39,6 @@ def snapshot_messages(
 
 
 # --- publishing ------------------------------------------------------------------------------
-
-
-class PublishRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    key: str | None = None
-    value: str
-    headers: str | None = Field(default=None, description="A JSON object or key=value lines")
-    partition: int | None = Field(default=None, ge=0, le=INT32_MAX)
-
-
-class PublishedView(BaseModel):
-    ok: bool
-    partition: int
-    offset: int
-
-
-class RowResultView(BaseModel):
-    row: int
-    ok: bool
-    partition: int | None = None
-    offset: int | None = None
-    error: str | None = None
-
-
-class BatchResultView(BaseModel):
-    succeeded: int
-    failed: int
-    results: list[RowResultView]
 
 
 @router.post("/clusters/{name}/topics/{topic}/messages")
