@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { StrictMode, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { ConfirmDialog } from './ConfirmDialog'
 
@@ -56,4 +57,79 @@ describe('ConfirmDialog', () => {
     expect(onCancel).toHaveBeenCalled()
     expect(onConfirm).not.toHaveBeenCalled()
   })
+
+  it('keeps Tab and Shift+Tab inside the dialog', async () => {
+    const { user } = setupWithOpener()
+    await user.click(screen.getByRole('button', { name: 'Delete stg-eu' }))
+    const input = screen.getByLabelText(/type .* to confirm/i)
+    expect(input).toHaveFocus()
+    await user.type(input, 'stg-eu')
+    const confirm = screen.getByRole('button', { name: 'Delete' })
+
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    await user.tab()
+    expect(confirm).toHaveFocus()
+    await user.tab() // from the last control
+    expect(input).toHaveFocus()
+    await user.tab({ shift: true }) // from the first control
+    expect(confirm).toHaveFocus()
+  })
+
+  it('skips a disabled confirm button when wrapping', async () => {
+    const { user } = setupWithOpener()
+    await user.click(screen.getByRole('button', { name: 'Delete stg-eu' }))
+    const input = screen.getByLabelText(/type .* to confirm/i)
+    await user.tab({ shift: true })
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    await user.tab()
+    expect(input).toHaveFocus()
+  })
+
+  it.each([
+    ['Cancel', (user: User) => user.click(screen.getByRole('button', { name: 'Cancel' }))],
+    ['Escape', (user: User) => user.keyboard('{Escape}')],
+  ])('gives focus back to the button that opened it on %s', async (_how, close) => {
+    const { user } = setupWithOpener()
+    const opener = screen.getByRole('button', { name: 'Delete stg-eu' })
+    await user.click(opener)
+    expect(opener).not.toHaveFocus()
+    await close(user)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(opener).toHaveFocus()
+  })
+
+  it('keeps focus on the input under StrictMode', async () => {
+    const { user } = setupWithOpener(true)
+    await user.click(screen.getByRole('button', { name: 'Delete stg-eu' }))
+    expect(screen.getByLabelText(/type .* to confirm/i)).toHaveFocus()
+  })
 })
+
+type User = ReturnType<typeof userEvent.setup>
+
+/** A page with a button that opens the dialog and another control after it. */
+function setupWithOpener(strict = false) {
+  function Page() {
+    const [open, setOpen] = useState(false)
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          Delete stg-eu
+        </button>
+        <a href="#elsewhere">Elsewhere</a>
+        <ConfirmDialog
+          open={open}
+          title="Delete cluster"
+          description="This removes the cluster."
+          expected="stg-eu"
+          confirmLabel="Delete"
+          onConfirm={() => setOpen(false)}
+          onCancel={() => setOpen(false)}
+        />
+      </>
+    )
+  }
+  render(strict ? <StrictMode><Page /></StrictMode> : <Page />)
+  return { user: userEvent.setup() }
+}

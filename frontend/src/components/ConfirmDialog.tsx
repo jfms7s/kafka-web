@@ -1,5 +1,5 @@
-import { useId, useState } from 'react'
-import type { ReactNode } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 
 interface Props {
   open: boolean
@@ -13,6 +13,25 @@ interface Props {
   busy?: boolean
   /** Extra detail shown under the description, e.g. what exactly will change. */
   children?: ReactNode
+}
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
+  'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/** Tab from the last control goes to the first, Shift+Tab from the first to the last. */
+function trapTab(event: KeyboardEvent<HTMLElement>) {
+  const focusable = [...event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE)]
+  if (focusable.length === 0) return
+  const first = focusable[0]
+  const last = focusable[focusable.length - 1]
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first.focus()
+  }
 }
 
 export function ConfirmDialog(props: Props) {
@@ -34,15 +53,31 @@ function Dialog({
   const titleId = useId()
   const inputId = useId()
   const matches = typed === expected
+  const dialogRef = useRef<HTMLDivElement>(null)
+  // Read while rendering, before the input's autoFocus moves focus into the dialog.
+  const [opener] = useState(() => document.activeElement)
+
+  // Give focus back to whatever opened the dialog once it closes. The check on the dialog node
+  // tells a real unmount (node already removed) from StrictMode's re-run of the effect.
+  useEffect(() => {
+    const dialog = dialogRef.current
+    return () => {
+      if (!dialog?.isConnected && opener instanceof HTMLElement && opener.isConnected) opener.focus()
+    }
+  }, [opener])
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         className="w-full max-w-md rounded-lg bg-white p-6 shadow-xl"
-        onKeyDown={(e) => e.key === 'Escape' && onCancel()}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') onCancel()
+          else if (e.key === 'Tab') trapTab(e)
+        }}
       >
         <h2 id={titleId} className="text-lg font-semibold text-slate-900">
           {title}
