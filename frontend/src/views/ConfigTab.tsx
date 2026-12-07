@@ -1,6 +1,9 @@
 import { type ConfigEntry, useTopicConfig } from '../api/hooks/topics'
 import { TABLE, TH } from '../components/styles'
 
+/** Kafka's leader id for a partition that has no leader. */
+const NO_LEADER = -1
+
 /**
  * Set on the topic itself. `is_default` can't tell: librdkafka marks every source but
  * `DEFAULT_CONFIG` as non-default, including broker-wide values from `server.properties`.
@@ -39,7 +42,13 @@ export function ConfigTab({ cluster, topic }: { cluster: string; topic: string }
             {data.partitions.map((p) => (
               <tr key={p.id} className="border-t border-slate-100">
                 <td className="px-3 py-2">{p.id}</td>
-                <td className="px-3 py-2">{p.leader}</td>
+                <td className="px-3 py-2">
+                  {p.leader === NO_LEADER ? (
+                    <span className="font-medium text-amber-800">none</span>
+                  ) : (
+                    p.leader
+                  )}
+                </td>
                 <td className="px-3 py-2">{p.replicas.join(', ')}</td>
                 <td className="px-3 py-2">{p.isr.join(', ')}</td>
               </tr>

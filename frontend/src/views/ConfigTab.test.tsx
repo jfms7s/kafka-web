@@ -120,6 +120,16 @@ describe('ConfigTab', () => {
     expect(within(row).getAllByRole('cell').map((c) => c.textContent)).toEqual(['1', '2', '2, 3, 1', '2, 3'])
   })
 
+  it('shows a leaderless partition as having no leader', async () => {
+    const leaderless = { id: 2, leader: -1, replicas: [3, 1, 2], isr: [] }
+    setup(() => Response.json({ ...config, partitions: [...config.partitions, leaderless] }))
+
+    const cell = await screen.findByText('none')
+    expect(within(cell.closest('tr')!).getAllByRole('cell')[0]).toHaveTextContent('2')
+    expect(cell).toHaveClass('text-amber-800')
+    expect(screen.queryByText('-1')).not.toBeInTheDocument()
+  })
+
   it('shows the API error message', async () => {
     setup(() => Response.json({ code: 'topic_not_found', message: 'gone' }, { status: 404 }))
 
