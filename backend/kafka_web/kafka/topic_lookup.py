@@ -28,9 +28,16 @@ def find_topic(admin: Any, topic: str, timeout: float = DEFAULT_TIMEOUT_S) -> To
     return found
 
 
-def topic_partition_ids(admin: Any, topic: str, timeout: float = DEFAULT_TIMEOUT_S) -> list[int]:
-    """Sorted partition ids of `topic`; 404 `topic_not_found` if it is missing or has none."""
+def find_topic_with_partitions(
+    admin: Any, topic: str, timeout: float = DEFAULT_TIMEOUT_S
+) -> TopicMetadata:
+    """`find_topic`, and 404 `topic_not_found` as well if the topic has no partitions."""
     found = find_topic(admin, topic, timeout)
     if not found.partitions:
         raise NotFound(f"Topic {topic!r} does not exist", code="topic_not_found")
-    return sorted(found.partitions)
+    return found
+
+
+def topic_partition_ids(admin: Any, topic: str, timeout: float = DEFAULT_TIMEOUT_S) -> list[int]:
+    """Sorted partition ids of `topic`; 404 `topic_not_found` if it is missing or has none."""
+    return sorted(find_topic_with_partitions(admin, topic, timeout).partitions)
