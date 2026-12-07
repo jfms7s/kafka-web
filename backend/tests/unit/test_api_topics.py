@@ -71,7 +71,7 @@ def test_list_topics(client: TestClient) -> None:
     }
 
 
-def test_topic_config_with_encoded_name(client: TestClient) -> None:
+def test_topic_config_of_a_name_with_legal_punctuation(client: TestClient) -> None:
     response = client.get("/api/clusters/dev/topics/orders.v1_x-y/config")
 
     assert response.status_code == 200

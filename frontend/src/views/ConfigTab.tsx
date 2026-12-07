@@ -1,5 +1,18 @@
-import { useTopicConfig } from '../api/hooks/topics'
+import { type ConfigEntry, useTopicConfig } from '../api/hooks/topics'
 import { TABLE, TH } from '../components/styles'
+
+/** Kafka's leader id for a partition that has no leader. */
+const NO_LEADER = -1
+
+/**
+ * Set on the topic itself. `is_default` can't tell: librdkafka marks every source but
+ * `DEFAULT_CONFIG` as non-default, including broker-wide values from `server.properties`.
+ */
+const isSetOnTopic = (entry: ConfigEntry) => entry.source === 'DYNAMIC_TOPIC_CONFIG'
+
+/** Entries set on the topic first, then the rest, each by name. */
+const byTopicFirst = (a: ConfigEntry, b: ConfigEntry) =>
+  Number(isSetOnTopic(b)) - Number(isSetOnTopic(a)) || a.name.localeCompare(b.name)
 
 export function ConfigTab({ cluster, topic }: { cluster: string; topic: string }) {
   const { data, error, isPending } = useTopicConfig(cluster, topic)
@@ -8,6 +21,7 @@ export function ConfigTab({ cluster, topic }: { cluster: string; topic: string }
   if (error) return <p className="text-red-700">Could not load configuration: {error.message}</p>
 
   const count = data.partitions.length
+  const entries = [...data.entries].sort(byTopicFirst)
   return (
     <div className="space-y-8">
       <section>
@@ -28,7 +42,13 @@ export function ConfigTab({ cluster, topic }: { cluster: string; topic: string }
             {data.partitions.map((p) => (
               <tr key={p.id} className="border-t border-slate-100">
                 <td className="px-3 py-2">{p.id}</td>
-                <td className="px-3 py-2">{p.leader}</td>
+                <td className="px-3 py-2">
+                  {p.leader === NO_LEADER ? (
+                    <span className="font-medium text-amber-800">none</span>
+                  ) : (
+                    p.leader
+                  )}
+                </td>
                 <td className="px-3 py-2">{p.replicas.join(', ')}</td>
                 <td className="px-3 py-2">{p.isr.join(', ')}</td>
               </tr>
@@ -39,7 +59,7 @@ export function ConfigTab({ cluster, topic }: { cluster: string; topic: string }
 
       <section>
         <h2 className="text-lg font-semibold text-slate-900">Configuration</h2>
-        <p className="mt-1 text-sm text-slate-600">Highlighted rows differ from the defaults.</p>
+        <p className="mt-1 text-sm text-slate-600">Highlighted rows are set on this topic.</p>
         <table className={`${TABLE} mt-3`}>
           <thead className="bg-slate-100 text-left text-slate-600">
             <tr>
@@ -49,11 +69,11 @@ export function ConfigTab({ cluster, topic }: { cluster: string; topic: string }
             </tr>
           </thead>
           <tbody>
-            {data.entries.map((entry) => (
+            {entries.map((entry) => (
               <tr
                 key={entry.name}
-                data-default={entry.is_default}
-                className={`border-t border-slate-100 ${entry.is_default ? '' : 'bg-amber-50'}`}
+                data-set-on-topic={isSetOnTopic(entry)}
+                className={`border-t border-slate-100 ${isSetOnTopic(entry) ? 'bg-amber-50' : ''}`}
               >
                 <td className="px-3 py-2 font-mono">{entry.name}</td>
                 <td className="px-3 py-2 font-mono">

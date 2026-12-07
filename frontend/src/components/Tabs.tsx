@@ -30,7 +30,8 @@ export function Tabs<Id extends string>({ tabs, active, onChange, label, childre
               type="button"
               role="tab"
               aria-selected={selected}
-              aria-controls={panelId(tab.id)}
+              // Only the active panel is rendered, so only its tab may point at it.
+              aria-controls={selected ? panelId(tab.id) : undefined}
               onClick={() => onChange(tab.id)}
               className={`-mb-px border-b-2 px-4 py-2 text-sm ${
                 selected
