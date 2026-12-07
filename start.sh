@@ -2,6 +2,11 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 mode="${1:-dev}"
+case "$mode" in
+  dev|prod) ;;
+  *) echo "usage: $0 [dev|prod]" >&2; exit 2 ;;
+esac
+
 if [[ "$mode" == "prod" ]]; then
   (cd "$root/frontend" && npm run build)
   cd "$root/backend"
