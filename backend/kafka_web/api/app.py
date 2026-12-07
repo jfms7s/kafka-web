@@ -64,6 +64,10 @@ async def _http_error(request: Request, exc: Exception) -> JSONResponse:
 
 
 async def _unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+    # Starlette runs this handler in ServerErrorMiddleware, which re-raises afterwards, so uvicorn
+    # still logs the full traceback. Kept on purpose (owner decision, 2026-10-09): it is a local
+    # tool and the traceback is what you want when debugging. The client only ever gets the
+    # generic `internal_error` body below.
     logger.error("Unhandled %s on %s %s", type(exc).__name__, request.method, request.url.path)
     return error_response(AppError("Internal server error"))
 
