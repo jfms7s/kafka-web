@@ -11,8 +11,8 @@ from kafka_web.api.schemas import (
     StatusView,
 )
 from kafka_web.config.models import ClusterBase, ClusterConfig, ClusterInput
-from kafka_web.config.secrets import KeyringUnavailable
 from kafka_web.config.store import ClusterStore
+from kafka_web.errors import KeyringUnavailable
 from kafka_web.kafka.registry import ConnectionRegistry
 
 router = APIRouter()

@@ -7,17 +7,12 @@ import keyring.backends.fail
 import keyring.backends.null
 import keyring.errors
 
-from kafka_web.errors import AppError
+from kafka_web.errors import KeyringUnavailable  # also importable from here, as before
 
 _NO_KEYRING_MESSAGE = (
     "No usable OS keyring is available; secrets cannot be stored. "
     "Install and unlock a keyring service (e.g. GNOME Keyring, KWallet or KeePassXC)."
 )
-
-
-class KeyringUnavailable(AppError):
-    status = 500
-    code = "keyring_unavailable"
 
 
 def _is_unusable(backend: keyring.backend.KeyringBackend) -> bool:

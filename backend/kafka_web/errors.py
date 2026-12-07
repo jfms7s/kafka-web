@@ -73,6 +73,11 @@ class ConfigFileInvalid(AppError):
     code = "config_file_invalid"
 
 
+class KeyringUnavailable(AppError):
+    status = 500
+    code = "keyring_unavailable"
+
+
 def validation_failed_from(
     errors: Sequence[Mapping[str, Any]], *, loc_start: int = 0, first_segment_only: bool = False
 ) -> ValidationFailed:

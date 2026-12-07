@@ -19,9 +19,15 @@ from typing import Any
 import yaml
 
 from kafka_web.config.models import ClusterBase, ClusterConfig, ClusterInput
-from kafka_web.config.secrets import KeyringUnavailable, SecretStore
+from kafka_web.config.secrets import SecretStore
 from kafka_web.config.truststore import CertSummary, summarize_pem, truststore_b64_to_pem
-from kafka_web.errors import ConfigFileInvalid, Conflict, NotFound, ValidationFailed
+from kafka_web.errors import (
+    ConfigFileInvalid,
+    Conflict,
+    KeyringUnavailable,
+    NotFound,
+    ValidationFailed,
+)
 
 _YAML_NAME = "clusters.yaml"
 _TRUSTSTORE_DIR = "truststores"
