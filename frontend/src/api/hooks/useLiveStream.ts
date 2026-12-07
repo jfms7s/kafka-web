@@ -8,8 +8,8 @@ export const LIVE_BUFFER_SIZE = 5000
 
 export type LiveStatus = 'idle' | 'connecting' | 'live' | 'closed' | 'error'
 
-/** The stream's query (backend `StreamParams`); `timestamp` is epoch ms. */
-export type LiveParams = components['schemas']['StreamParams']
+/** The stream's query (backend `StreamRequest`); `timestamp` is epoch ms. */
+export type LiveParams = components['schemas']['StreamRequest']
 
 export interface LiveError {
   code: string
@@ -18,10 +18,10 @@ export interface LiveError {
 
 /** Frames the server sends (backend `api/stream.py`). */
 type Frame =
-  | components['schemas']['MessagesFrame']
-  | components['schemas']['DroppedFrame']
-  | components['schemas']['ErrorFrame']
-  | components['schemas']['ClosedFrame']
+  | components['schemas']['MessagesFrameView']
+  | components['schemas']['DroppedFrameView']
+  | components['schemas']['ErrorFrameView']
+  | components['schemas']['ClosedFrameView']
 
 const CLUSTER_CHANGED: LiveError = {
   code: 'cluster_changed',

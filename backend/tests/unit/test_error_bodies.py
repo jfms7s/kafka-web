@@ -16,12 +16,12 @@ from pydantic import BaseModel, model_validator
 from kafka_web.api import app as app_module
 from kafka_web.api import stream as stream_api
 from kafka_web.api.app import create_app
+from kafka_web.api.schemas import StreamRequest
 from kafka_web.config.models import ClusterInput
 from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
 from kafka_web.errors import ValidationFailed
 from kafka_web.kafka.registry import ConnectionRegistry
-from kafka_web.services.stream import StreamParams
 from tests.conftest import MemoryKeyring
 
 LOCAL = "http://127.0.0.1:8000"
@@ -196,14 +196,14 @@ def test_stream_parameter_errors(query: tuple[str, str | None, str | None, str |
 
 
 def test_stream_model_level_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`StreamParams` has no model validator today; if it grows one, its error has no field."""
+    """`StreamRequest` has no model validator today; if it grows one, its error has no field."""
 
-    class WithModelCheck(StreamParams):
+    class WithModelCheck(StreamRequest):
         @model_validator(mode="after")
         def _check(self):
             raise ValueError("start and partition disagree")
 
-    monkeypatch.setattr(stream_api, "StreamParams", WithModelCheck)
+    monkeypatch.setattr(stream_api, "StreamRequest", WithModelCheck)
     with pytest.raises(ValidationFailed) as exc:
         stream_api._parse("latest", None, None, None)
     assert exc.value.to_body() == {

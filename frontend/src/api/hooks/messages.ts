@@ -3,7 +3,7 @@ import { api, unwrap } from '../client'
 import type { components, paths } from '../schema'
 
 export type MessageView = components['schemas']['MessageView']
-export type Decoded = components['schemas']['Decoded']
+export type Decoded = components['schemas']['DecodedView']
 export type HeaderView = components['schemas']['HeaderView']
 export type SnapshotQuery = NonNullable<
   paths['/api/clusters/{name}/topics/{topic}/messages']['get']['parameters']['query']

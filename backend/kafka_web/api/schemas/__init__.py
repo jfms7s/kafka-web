@@ -7,10 +7,34 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from kafka_web.api.schemas.messages import (
+    DecodedView,
+    HeaderView,
+    MessageView,
+    SnapshotRequest,
+)
+from kafka_web.api.schemas.stream import (
+    ClosedFrameView,
+    DroppedFrameView,
+    ErrorFrameView,
+    MessagesFrameView,
+    StreamRequest,
+)
 from kafka_web.config.models import SaslMechanism, SecurityProtocol
 from kafka_web.errors import ValidationFailed
-from kafka_web.services.decode import MessageView
 from kafka_web.services.offsets import INT32_MAX, INT64_MAX
+
+__all__ = [
+    "ClosedFrameView",
+    "DecodedView",
+    "DroppedFrameView",
+    "ErrorFrameView",
+    "HeaderView",
+    "MessageView",
+    "MessagesFrameView",
+    "SnapshotRequest",
+    "StreamRequest",
+]
 
 
 class CertView(BaseModel):

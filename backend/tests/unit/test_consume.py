@@ -3,8 +3,9 @@ from typing import Any
 import pytest
 from confluent_kafka import IsolationLevel, KafkaError, KafkaException
 
+from kafka_web.api.schemas import SnapshotRequest
 from kafka_web.errors import BrokerError, KafkaTimeout, NotFound, ValidationFailed
-from kafka_web.services.consume import POLL_SLICE_S, SnapshotParams, consume_snapshot
+from kafka_web.services.consume import POLL_SLICE_S, consume_snapshot
 from tests.fakes import FakeClock, FakeConsumer, FakeMessage, FakeOffsetsAdmin, eof
 
 CONF = {"bootstrap.servers": "b1:9092", "sasl.password": "s3cret"}
@@ -34,7 +35,7 @@ class Harness:
             CONF,
             self.admin,
             "orders",
-            SnapshotParams(**params),
+            SnapshotRequest(**params),
             consumer_factory=self.factory,
             clock=self.clock,
         )
@@ -367,18 +368,18 @@ def test_messages_are_decoded_views() -> None:
 
 
 def test_snapshot_params_defaults_and_bounds() -> None:
-    p = SnapshotParams()
+    p = SnapshotRequest()
     assert (p.count, p.timeout, p.start) == (100, 10, "latest")
     for bad in ({"count": 0}, {"count": 10_001}, {"timeout": 0.5}, {"timeout": 61}):
         with pytest.raises(ValueError):
-            SnapshotParams(**bad)
+            SnapshotRequest(**bad)
 
 
 def test_negative_timestamps_are_rejected_as_listoffsets_sentinels() -> None:
     for sentinel in (-1, -2, -3):
         with pytest.raises(ValueError):
-            SnapshotParams(start="timestamp", timestamp=sentinel)
-    assert SnapshotParams(start="timestamp", timestamp=0).timestamp == 0
+            SnapshotRequest(start="timestamp", timestamp=sentinel)
+    assert SnapshotRequest(start="timestamp", timestamp=0).timestamp == 0
 
 
 def test_a_failed_partition_in_offsets_for_times_fails_the_request() -> None:
@@ -466,7 +467,7 @@ def test_snapshot_consumer_never_auto_creates_topics_whatever_the_client_config(
         {**CONF, "allow.auto.create.topics": "true"},
         h.admin,
         "orders",
-        SnapshotParams(start="earliest"),
+        SnapshotRequest(start="earliest"),
         consumer_factory=h.factory,
         clock=h.clock,
     )
@@ -580,7 +581,7 @@ def test_the_end_offsets_are_looked_up_at_the_consumers_isolation_level(
         {**CONF, **extra},
         h.admin,
         "orders",
-        SnapshotParams(start="latest"),
+        SnapshotRequest(start="latest"),
         consumer_factory=h.factory,
         clock=h.clock,
     )

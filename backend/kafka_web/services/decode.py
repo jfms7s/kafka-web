@@ -2,39 +2,16 @@
 
 import base64
 import json
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
 from confluent_kafka import TIMESTAMP_CREATE_TIME, TIMESTAMP_LOG_APPEND_TIME
-from pydantic import BaseModel
 
-Encoding = Literal["utf-8", "base64", "null"]
-TimestampType = Literal["create", "log_append", "none"]
+from kafka_web.api.schemas.messages import DecodedView, HeaderView, MessageView, TimestampType
 
 _TIMESTAMP_TYPES: dict[int, TimestampType] = {
     TIMESTAMP_CREATE_TIME: "create",
     TIMESTAMP_LOG_APPEND_TIME: "log_append",
 }
-
-
-class Decoded(BaseModel):
-    encoding: Encoding
-    data: str | None  # text for utf-8, base64 text for base64, None for null
-    is_json: bool
-
-
-class HeaderView(BaseModel):
-    key: str
-    value: Decoded
-
-
-class MessageView(BaseModel):
-    partition: int
-    offset: int
-    timestamp: int | None
-    timestamp_type: TimestampType
-    key: Decoded
-    value: Decoded
-    headers: list[HeaderView]
 
 
 class _Message(Protocol):
@@ -73,16 +50,18 @@ def _is_json(text: str) -> bool:
     return True
 
 
-def decode_bytes(raw: bytes | str | None) -> Decoded:
+def decode_bytes(raw: bytes | str | None) -> DecodedView:
     if raw is None:
-        return Decoded(encoding="null", data=None, is_json=False)
+        return DecodedView(encoding="null", data=None, is_json=False)
     if isinstance(raw, str):  # confluent-kafka hands back str only for odd, non-bytes payloads
         raw = raw.encode()
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
-        return Decoded(encoding="base64", data=base64.b64encode(raw).decode("ascii"), is_json=False)
-    return Decoded(encoding="utf-8", data=text, is_json=_is_json(text))
+        return DecodedView(
+            encoding="base64", data=base64.b64encode(raw).decode("ascii"), is_json=False
+        )
+    return DecodedView(encoding="utf-8", data=text, is_json=_is_json(text))
 
 
 def to_message_view(msg: _Message) -> MessageView:
