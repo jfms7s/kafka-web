@@ -3,6 +3,8 @@
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from starlette.responses import JSONResponse
+
 
 class AppError(Exception):
     status: int = 500
@@ -19,6 +21,11 @@ class AppError(Exception):
         if self.field is not None:
             body["field"] = self.field
         return body
+
+
+def error_response(exc: AppError, *, status: int | None = None) -> JSONResponse:
+    """The JSON response for an error: `exc.to_body()` with `exc.status` (or `status`)."""
+    return JSONResponse(status_code=status or exc.status, content=exc.to_body())
 
 
 class ValidationFailed(AppError):

@@ -1,7 +1,13 @@
 import pytest
 
 from kafka_web.api.stream import _parse
-from kafka_web.errors import NotFound, ValidationFailed, validation_failed_from
+from kafka_web.errors import (
+    AppError,
+    NotFound,
+    ValidationFailed,
+    error_response,
+    validation_failed_from,
+)
 
 
 def test_subclass_status_and_default_code():
@@ -57,3 +63,17 @@ def test_stream_parameter_errors_never_echo_the_input():
         _parse("offset", "s3cret-offset", None, "0")
 
     assert "s3cret-offset" not in str(exc.value.to_body())
+
+
+def test_error_response_uses_the_error_status_and_body():
+    response = error_response(ValidationFailed("bad", field="f"))
+
+    assert response.status_code == 422
+    assert response.body == b'{"code":"validation_failed","message":"bad","field":"f"}'
+
+
+def test_error_response_status_override():
+    response = error_response(AppError("Method Not Allowed", code="method_not_allowed"), status=405)
+
+    assert response.status_code == 405
+    assert response.body == b'{"code":"method_not_allowed","message":"Method Not Allowed"}'
