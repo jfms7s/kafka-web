@@ -312,6 +312,7 @@ def test_reset_unknown_partition_is_422_on_partitions(harness: Harness) -> None:
         ({"strategy": "shift_by"}, "shift"),
         ({"strategy": "latest", "shift": 1}, "shift"),
         ({"strategy": "shift_by", "shift": 2**63}, "shift"),
+        ({"strategy": "timestamp", "timestamp": 2**63}, "timestamp"),
         ({"strategy": "latest", "partitions": [{"partition": 2**31}]}, "partitions.0.partition"),
         ({"strategy": "latest", "partitions": [{"partition": -1}]}, "partitions.0.partition"),
         (
