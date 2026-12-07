@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, unwrap } from '../client'
 import type { components } from '../schema'
 
@@ -8,6 +8,8 @@ export type ConnectionView = components['schemas']['ConnectionView']
 
 export const clustersKey = ['clusters'] as const
 export const statusKey = ['status'] as const
+export const connectKey = ['connect'] as const
+export const disconnectKey = ['disconnect'] as const
 
 export const useClusters = () =>
   useQuery({ queryKey: clustersKey, queryFn: () => unwrap(api.GET('/api/clusters')) })
@@ -29,18 +31,25 @@ export const useStatus = () =>
 
 /**
  * A mutation that refreshes the cluster list and connection status however it ends (unless
- * `invalidates` is off).
+ * `invalidates` is off). An `onError` given here runs for every call, unlike one passed to
+ * `mutate()`, which only runs for the latest.
  *
  * `gcTime: 0` drops the mutation from the cache as soon as nothing observes it: its variables
  * carry the SASL password and truststore, which must not linger in memory.
  */
 function useClusterMutation<TVars, TData>(
   mutationFn: (vars: TVars) => Promise<TData>,
-  { invalidates = true }: { invalidates?: boolean } = {},
+  {
+    invalidates = true,
+    mutationKey,
+    onError,
+  }: { invalidates?: boolean; mutationKey?: readonly unknown[]; onError?: (error: Error) => void } = {},
 ) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn,
+    mutationKey,
+    onError,
     gcTime: 0,
     onSettled: async () => {
       if (!invalidates) return
@@ -73,12 +82,25 @@ export const useTestCluster = () =>
     { invalidates: false },
   )
 
-export const useConnect = () =>
-  useClusterMutation((name: string) =>
-    unwrap(api.POST('/api/clusters/{name}/connect', { params: { path: { name } } })),
+/** Connect a cluster by name; `onError` runs for each failed connect, even overlapping ones. */
+export const useConnect = (onError?: (error: Error) => void) =>
+  useClusterMutation(
+    (name: string) =>
+      unwrap(api.POST('/api/clusters/{name}/connect', { params: { path: { name } } })),
+    { mutationKey: connectKey, onError },
   )
 
-export const useDisconnect = () =>
-  useClusterMutation((name: string) =>
-    unwrap(api.POST('/api/clusters/{name}/disconnect', { params: { path: { name } } })),
+/** The names of the clusters with a connect in flight, from any `useConnect`. */
+export const useConnecting = () =>
+  useMutationState({
+    filters: { mutationKey: connectKey, status: 'pending' },
+    select: (mutation) => mutation.state.variables as string,
+  })
+
+/** Disconnect a cluster by name; `onError` runs for each failed disconnect, even overlapping ones. */
+export const useDisconnect = (onError?: (error: Error) => void) =>
+  useClusterMutation(
+    (name: string) =>
+      unwrap(api.POST('/api/clusters/{name}/disconnect', { params: { path: { name } } })),
+    { mutationKey: disconnectKey, onError },
   )

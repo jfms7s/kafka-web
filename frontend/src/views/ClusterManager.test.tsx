@@ -17,7 +17,10 @@ const broken = clusterView({
 })
 
 let fetchMock: ReturnType<typeof vi.fn<(request: Request) => Promise<Response>>>
-function setup(clusters: Schema<'ClusterView'>[], extra?: (request: Request) => Response | undefined) {
+function setup(
+  clusters: Schema<'ClusterView'>[],
+  extra?: (request: Request) => Response | Promise<Response> | undefined,
+) {
   fetchMock = vi.fn(async (request: Request) => {
     const custom = extra?.(request)
     if (custom) return custom
@@ -143,6 +146,56 @@ describe('ClusterManager', () => {
     await screen.findByRole('article', { name: 'dev' })
     await user.click(within(card('dev')).getByRole('button', { name: 'Connect' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Timed out')
+  })
+
+  it('keeps each Connect disabled while its own connect runs and toasts each failure', async () => {
+    const qa = clusterView({ name: 'qa-eu', env: 'qa' })
+    const answers: Record<string, (response: Response) => void> = {}
+    const user = setup([idle, qa], (request) => {
+      const name = /\/api\/clusters\/([^/]+)\/connect$/.exec(new URL(request.url).pathname)?.[1]
+      if (!name) return undefined
+      return new Promise<Response>((resolve) => (answers[name] = resolve))
+    })
+    await screen.findByRole('article', { name: 'dev' })
+    const connectDev = within(card('dev')).getByRole('button', { name: 'Connect' })
+    const connectQa = within(card('qa-eu')).getByRole('button', { name: 'Connect' })
+
+    await user.click(connectDev)
+    await user.click(connectQa)
+    await waitFor(() => expect(Object.keys(answers)).toEqual(['dev', 'qa-eu']))
+    expect(connectDev).toBeDisabled()
+    expect(connectQa).toBeDisabled()
+
+    answers.dev(Response.json({ code: 'kafka_timeout', message: 'dev timed out' }, { status: 504 }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('dev timed out')
+    await waitFor(() => expect(connectDev).toBeEnabled())
+    expect(connectQa).toBeDisabled()
+
+    answers['qa-eu'](Response.json({ code: 'kafka_timeout', message: 'qa timed out' }, { status: 504 }))
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2))
+    expect(screen.getAllByRole('alert')[1]).toHaveTextContent('qa timed out')
+  })
+
+  it('toasts each failed disconnect, even when they overlap', async () => {
+    const qa = clusterView({ name: 'qa-eu', env: 'qa', connected: true })
+    const answers: Record<string, (response: Response) => void> = {}
+    const user = setup([connected, qa], (request) => {
+      const name = /\/api\/clusters\/([^/]+)\/disconnect$/.exec(new URL(request.url).pathname)?.[1]
+      if (!name) return undefined
+      return new Promise<Response>((resolve) => (answers[name] = resolve))
+    })
+    await screen.findByRole('article', { name: 'stg-eu' })
+
+    await user.click(within(card('stg-eu')).getByRole('button', { name: 'Disconnect' }))
+    await user.click(within(card('qa-eu')).getByRole('button', { name: 'Disconnect' }))
+    await waitFor(() => expect(Object.keys(answers)).toEqual(['stg-eu', 'qa-eu']))
+
+    answers['stg-eu'](Response.json({ code: 'kafka_timeout', message: 'stg timed out' }, { status: 504 }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('stg timed out')
+
+    answers['qa-eu'](Response.json({ code: 'kafka_timeout', message: 'qa timed out' }, { status: 504 }))
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2))
+    expect(screen.getAllByRole('alert')[1]).toHaveTextContent('qa timed out')
   })
 
   it('shows a load error', async () => {

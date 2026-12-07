@@ -1,5 +1,6 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { focusableIn } from './focusable'
 
 interface Props {
   open: boolean
@@ -13,6 +14,29 @@ interface Props {
   busy?: boolean
   /** Extra detail shown under the description, e.g. what exactly will change. */
   children?: ReactNode
+}
+
+/**
+ * Keep Tab inside the dialog: from the last control it goes to the first, Shift+Tab from the first
+ * to the last, and from anywhere outside the controls (the page, or the dialog itself after a click
+ * on its text) to the first or last control.
+ */
+function trapTab(event: KeyboardEvent, dialog: HTMLElement) {
+  const focusable = focusableIn(dialog)
+  if (focusable.length === 0) return
+  const first = focusable[0]
+  const last = focusable[focusable.length - 1]
+  const active = document.activeElement
+  if (active === dialog || !dialog.contains(active)) {
+    event.preventDefault()
+    ;(event.shiftKey ? last : first).focus()
+  } else if (event.shiftKey && active === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && active === last) {
+    event.preventDefault()
+    first.focus()
+  }
 }
 
 export function ConfirmDialog(props: Props) {
@@ -34,15 +58,41 @@ function Dialog({
   const titleId = useId()
   const inputId = useId()
   const matches = typed === expected
+  const dialogRef = useRef<HTMLDivElement>(null)
+  // Read while rendering, before the input's autoFocus moves focus into the dialog.
+  const [opener] = useState(() => document.activeElement)
+
+  // Give focus back to whatever opened the dialog once it closes. The check on the dialog node
+  // tells a real unmount (node already removed) from StrictMode's re-run of the effect.
+  useEffect(() => {
+    const dialog = dialogRef.current
+    return () => {
+      if (!dialog?.isConnected && opener instanceof HTMLElement && opener.isConnected) opener.focus()
+    }
+  }, [opener])
+
+  // Listen on the document, not the dialog, so Tab is caught even when focus has left the dialog.
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Tab' && dialogRef.current) trapTab(event, dialogRef.current)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="w-full max-w-md rounded-lg bg-white p-6 shadow-xl"
-        onKeyDown={(e) => e.key === 'Escape' && onCancel()}
+        // Focusable from a click (not from Tab), so a click on the dialog's text keeps focus in it.
+        tabIndex={-1}
+        className="w-full max-w-md rounded-lg bg-white p-6 shadow-xl focus:outline-hidden"
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') onCancel()
+        }}
       >
         <h2 id={titleId} className="text-lg font-semibold text-slate-900">
           {title}

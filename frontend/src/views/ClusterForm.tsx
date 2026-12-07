@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { applyFieldError } from '../api/fieldErrors'
@@ -22,20 +22,13 @@ const MECHANISMS: Mechanism[] = ['PLAIN', 'SCRAM-SHA-256', 'SCRAM-SHA-512']
 const TRUSTSTORE_REQUIRED = 'Truststore is required for TLS'
 const NO_PASSWORD = 'Password is required (none is saved)'
 const KEEP_HINT = 'Leave blank to keep the saved value'
-/** The API field names this form shows an error under; errors for any other field are toasted. */
-const FORM_FIELDS = [
-  'name',
-  'env',
-  'region',
-  'bootstrap_servers',
-  'security_protocol',
-  'sasl_mechanism',
-  'sasl_username',
-  'sasl_password',
-  'truststore',
-  'truststore_password',
-  'extra',
-]
+/**
+ * The API field names this form shows an error under, when their input is rendered; errors for
+ * any other field, or for a field whose fieldset is hidden, are toasted.
+ */
+const BASE_FIELDS = ['name', 'env', 'region', 'bootstrap_servers', 'security_protocol', 'extra']
+const SASL_FIELDS = ['sasl_mechanism', 'sasl_username', 'sasl_password']
+const TLS_FIELDS = ['truststore', 'truststore_password']
 
 const usesTls = (p: Protocol) => p === 'SSL' || p === 'SASL_SSL'
 const usesSasl = (p: Protocol) => p === 'SASL_PLAINTEXT' || p === 'SASL_SSL'
@@ -154,19 +147,32 @@ function FormBody({ saved }: { saved?: ClusterView }) {
   const [errors, setErrors] = useState<FieldErrors>({})
   const [testResult, setTestResult] = useState<TestResult | null>(null)
 
-  // Any edit invalidates a previous test: its verdict was about the values as they were then.
-  const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
+  // Any edit invalidates a previous or pending test: its verdict was about the values as they were
+  // then. `formVersion` counts edits so a test that resolves after one can tell.
+  const formVersion = useRef(0)
+  function edited() {
+    formVersion.current++
     setTestResult(null)
+  }
+
+  const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
+    edited()
     setForm((current) => ({ ...current, [key]: value }))
   }
 
   const tls = usesTls(form.protocol)
   const sasl = usesSasl(form.protocol)
+  const shownFields = [...BASE_FIELDS, ...(sasl ? SASL_FIELDS : []), ...(tls ? TLS_FIELDS : [])]
+  // The fields on screen now, for a save that fails after the protocol changed under it.
+  const shownFieldsNow = useRef(shownFields)
+  useLayoutEffect(() => {
+    shownFieldsNow.current = shownFields
+  })
   const hasSavedPassword = saved?.has_sasl_password === true
   const hasSavedTruststore = editing && (saved.truststore?.length ?? 0) > 0
 
   function changeEnv(env: string) {
-    setTestResult(null)
+    edited()
     setForm((current) => ({
       ...current,
       env,
@@ -174,19 +180,25 @@ function FormBody({ saved }: { saved?: ClusterView }) {
     }))
   }
 
+  // Numbers each file choice, so a slow read never overwrites a file chosen after it.
+  const latestRead = useRef(0)
+
   async function chooseFile(chosen: File | undefined) {
-    setTestResult(null)
+    edited()
+    const read = ++latestRead.current
     if (!chosen) {
       setFile(null)
+      setReading(false)
       return
     }
     setReading(true)
     try {
-      setFile({ name: chosen.name, base64: await readAsBase64(chosen) })
+      const base64 = await readAsBase64(chosen)
+      if (read === latestRead.current) setFile({ name: chosen.name, base64 })
     } catch (error) {
-      toast.error(error)
+      if (read === latestRead.current) toast.error(error)
     } finally {
-      setReading(false)
+      if (read === latestRead.current) setReading(false)
     }
   }
 
@@ -231,7 +243,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
       await (editing ? update.mutateAsync(input) : create.mutateAsync(input))
       await navigate('/')
     } catch (error) {
-      applyFieldError(error, FORM_FIELDS, setErrors, toast.error)
+      applyFieldError(error, shownFieldsNow.current, setErrors, toast.error)
     }
   }
 
@@ -239,13 +251,16 @@ function FormBody({ saved }: { saved?: ClusterView }) {
     const input = build()
     if (!input) return
     setTestResult(null)
+    const version = formVersion.current
     try {
       await testConnection.mutateAsync({ input, existing: saved?.name })
-      setTestResult({ ok: true })
+      if (version === formVersion.current) setTestResult({ ok: true })
     } catch (error) {
+      // A verdict on values the user has since edited would mislead, so it is dropped.
+      if (version !== formVersion.current) return
       // The status line below reports every failure, so nothing is toasted; a known field also
       // gets the error under its input.
-      applyFieldError(error, FORM_FIELDS, setErrors, () => {})
+      applyFieldError(error, shownFields, setErrors, () => {})
       setTestResult({ ok: false, message: error instanceof Error ? error.message : 'Test failed' })
     }
   }

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -179,6 +179,40 @@ describe('ClusterForm create', () => {
     expect(body.truststore_password).toBe('changeit')
   })
 
+  it('keeps the file chosen last when an earlier file finishes reading after it', async () => {
+    // A FileReader whose reads finish only when the test says so.
+    const reads: { finish: (base64: string) => void }[] = []
+    class ManualReader {
+      result: string | null = null
+      error: DOMException | null = null
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      readAsDataURL() {
+        reads.push({
+          finish: (base64) => {
+            this.result = `data:application/octet-stream;base64,${base64}`
+            this.onload?.()
+          },
+        })
+      }
+    }
+    vi.stubGlobal('FileReader', ManualReader)
+    const user = renderForm()
+    await fillBasics(user)
+    await user.selectOptions(screen.getByLabelText('Security protocol'), 'SSL')
+    const input = screen.getByLabelText('Truststore file')
+    await user.upload(input, new File(['first'], 'first.jks'))
+    await user.upload(input, new File(['second'], 'second.jks'))
+    expect(reads).toHaveLength(2)
+
+    await act(async () => reads[1].finish('U0VDT05E'))
+    await act(async () => reads[0].finish('RklSU1Q='))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callsTo('POST', '/api/clusters')).toHaveLength(1))
+    expect((await bodyOf(callsTo('POST', '/api/clusters')[0])).truststore_base64).toBe('U0VDT05E')
+  })
+
   it('sends a pasted base64 truststore', async () => {
     const user = renderForm()
     await fillBasics(user)
@@ -225,6 +259,45 @@ describe('ClusterForm create', () => {
     )
     expect(message).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument() // field error, not a toast
+  })
+
+  it.each([
+    ['sasl_password', 'SASL password is wrong'],
+    ['truststore', 'Truststore is unreadable'],
+    ['truststore_password', 'Incorrect truststore password'],
+    ['read_only', 'read_only: bad value'],
+    ['extra.foo', 'extra.foo: bad value'],
+  ])('toasts a server error for %s, whose input this PLAINTEXT form does not show', async (field, message) => {
+    mockFetch(() => Response.json({ code: 'validation_failed', message, field }, { status: 422 }))
+    const user = renderForm()
+    await fillBasics(user)
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+  })
+
+  it('toasts a server error for a field hidden while the save was pending', async () => {
+    let respond!: (response: Response) => void
+    mockFetch(() => new Promise<Response>((resolve) => (respond = resolve)))
+    const user = renderForm()
+    await fillBasics(user)
+    await user.selectOptions(screen.getByLabelText('Security protocol'), 'SASL_PLAINTEXT')
+    await user.type(screen.getByLabelText('SASL username'), 'svc')
+    await user.type(screen.getByLabelText('SASL password'), 'pw')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callsTo('POST', '/api/clusters')).toHaveLength(1))
+
+    await user.selectOptions(screen.getByLabelText('Security protocol'), 'PLAINTEXT')
+    act(() =>
+      respond(
+        Response.json(
+          { code: 'validation_failed', message: 'SASL password is wrong', field: 'sasl_password' },
+          { status: 422 },
+        ),
+      ),
+    )
+    expect(await screen.findByRole('alert')).toHaveTextContent('SASL password is wrong')
+    await user.selectOptions(screen.getByLabelText('Security protocol'), 'SASL_PLAINTEXT')
+    expect(screen.getByLabelText('SASL password')).not.toHaveAccessibleDescription('SASL password is wrong')
   })
 
   it('toasts an error that has no field', async () => {
@@ -302,6 +375,83 @@ describe('ClusterForm edit', () => {
     await user.clear(env)
     await user.type(env, 'prd')
     expect(readOnly).not.toBeChecked()
+  })
+})
+
+describe('ClusterForm edit of an unusable or switched cluster', () => {
+  it('asks again for the missing secret and truststore of an unusable cluster, then saves them', async () => {
+    mockFetch((request) =>
+      request.method === 'GET'
+        ? Response.json(
+            clusterView({
+              ...SAVED,
+              has_sasl_password: false,
+              truststore: null,
+              usable: false,
+              unusable_reason: 'SASL password and truststore are missing',
+            }),
+          )
+        : Response.json(SAVED),
+    )
+    const user = renderForm('/clusters/stg-eu/edit')
+    const password = await screen.findByLabelText('SASL password')
+    expect(password).toBeRequired()
+    expect(screen.queryByText('Saved truststore')).not.toBeInTheDocument()
+
+    fireEvent.submit(password.closest('form')!)
+    expect(await screen.findByText('Password is required (none is saved)')).toBeInTheDocument()
+    expect(screen.getByText('Truststore is required for TLS')).toBeInTheDocument()
+    expect(callsTo('PUT', '/api/clusters/stg-eu')).toHaveLength(0)
+
+    await user.type(password, 'new-secret')
+    await user.type(screen.getByLabelText('Truststore (base64)'), 'QUJD')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callsTo('PUT', '/api/clusters/stg-eu')).toHaveLength(1))
+    expect(await bodyOf(callsTo('PUT', '/api/clusters/stg-eu')[0])).toMatchObject({
+      sasl_password: 'new-secret',
+      truststore_base64: 'QUJD',
+    })
+  })
+
+  const SSL_SAVED = clusterView({
+    ...SAVED,
+    security_protocol: 'SSL',
+    sasl_mechanism: null,
+    sasl_username: null,
+    has_sasl_password: false,
+  })
+
+  it('switching an SSL cluster to PLAINTEXT hides the truststore and sends none', async () => {
+    mockFetch(() => Response.json(SSL_SAVED))
+    const user = renderForm('/clusters/stg-eu/edit')
+    await user.type(await screen.findByLabelText('Truststore (base64)'), 'QUJD')
+    await user.selectOptions(screen.getByLabelText('Security protocol'), 'PLAINTEXT')
+    expect(screen.queryByLabelText('Truststore (base64)')).not.toBeInTheDocument()
+    expect(screen.queryByText('Saved truststore')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callsTo('PUT', '/api/clusters/stg-eu')).toHaveLength(1))
+    const body = await bodyOf(callsTo('PUT', '/api/clusters/stg-eu')[0])
+    expect(body.security_protocol).toBe('PLAINTEXT')
+    expect(body).not.toHaveProperty('truststore_base64')
+    expect(body).not.toHaveProperty('truststore_password')
+  })
+
+  it('switching SSL to PLAINTEXT and back keeps the saved truststore without asking for a new one', async () => {
+    mockFetch(() => Response.json(SSL_SAVED))
+    const user = renderForm('/clusters/stg-eu/edit')
+    const protocol = await screen.findByLabelText('Security protocol')
+    await user.selectOptions(protocol, 'PLAINTEXT')
+    await user.selectOptions(protocol, 'SSL')
+    expect(screen.getByText('CN=Corp Root CA — expires 2030-05-17')).toBeInTheDocument()
+    expect(screen.getByLabelText('Truststore (base64)')).toHaveValue('')
+
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callsTo('PUT', '/api/clusters/stg-eu')).toHaveLength(1))
+    expect(screen.queryByText('Truststore is required for TLS')).not.toBeInTheDocument()
+    const body = await bodyOf(callsTo('PUT', '/api/clusters/stg-eu')[0])
+    expect(body.security_protocol).toBe('SSL')
+    expect(body).not.toHaveProperty('truststore_base64')
   })
 })
 
@@ -439,6 +589,21 @@ describe('ClusterForm test connection', () => {
 
     await change(user)
 
+    expect(screen.queryByText('Connection OK')).not.toBeInTheDocument()
+  })
+
+  it('does not show "Connection OK" for a test that resolves after the form was edited', async () => {
+    let respond!: (response: Response) => void
+    mockFetch(() => new Promise<Response>((resolve) => (respond = resolve)))
+    const user = renderForm()
+    await fillBasics(user)
+    await user.click(screen.getByRole('button', { name: 'Test connection' }))
+    await waitFor(() => expect(callsTo('POST', '/api/clusters/test')).toHaveLength(1))
+
+    await user.type(screen.getByLabelText('Bootstrap servers'), '2')
+    await act(async () => respond(Response.json({ ok: true } satisfies Schema<'ConnectionTestResult'>)))
+
+    await waitFor(() => expect(screen.queryByText('Testing…')).not.toBeInTheDocument())
     expect(screen.queryByText('Connection OK')).not.toBeInTheDocument()
   })
 
