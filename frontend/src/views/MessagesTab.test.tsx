@@ -56,16 +56,17 @@ const messages = [
 ] satisfies Schema<'MessageView'>[]
 
 let fetchMock: ReturnType<typeof vi.fn<(request: Request) => Promise<Response>>>
+let view: ReturnType<typeof render>
 
-function setup(respond?: (url: URL) => Response) {
+function setup(respond?: (url: URL, request: Request) => Response | Promise<Response>) {
   fetchMock = vi.fn(async (request: Request) => {
     const url = new URL(request.url)
     if (url.pathname.endsWith('/config')) return Response.json(config)
-    return respond?.(url) ?? Response.json({ messages } satisfies Schema<'MessageListView'>)
+    return (await respond?.(url, request)) ?? Response.json({ messages } satisfies Schema<'MessageListView'>)
   })
   vi.stubGlobal('fetch', fetchMock)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(
+  view = render(
     <QueryClientProvider client={client}>
       <ToastProvider>
         <MessagesTab cluster="dev" topic="orders" />
@@ -299,6 +300,27 @@ describe('MessagesTab form', () => {
 
     expect(screen.queryByText('count: too many')).not.toBeInTheDocument()
     expect(screen.getByLabelText('Count')).not.toHaveAttribute('aria-invalid')
+  })
+})
+
+describe('MessagesTab request lifetime', () => {
+  it('aborts a pending snapshot when the tab is unmounted', async () => {
+    let pending: Request | undefined
+    const user = setup((_url, request) => {
+      pending = request
+      // Never answers: settles only by being aborted.
+      return new Promise<Response>((_resolve, reject) =>
+        request.signal.addEventListener('abort', () => reject(request.signal.reason)),
+      )
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Fetch' }))
+    await waitFor(() => expect(pending).toBeDefined())
+    expect(pending?.signal.aborted).toBe(false)
+
+    view.unmount()
+
+    expect(pending?.signal.aborted).toBe(true)
   })
 })
 

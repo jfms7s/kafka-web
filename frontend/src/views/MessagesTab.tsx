@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { applyFieldError } from '../api/fieldErrors'
 import type { FieldErrors } from '../api/fieldErrors'
@@ -64,6 +64,10 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
   const toast = useToast()
   const partitions = useTopicConfig(cluster, topic).data?.partitions
   const snapshot = useSnapshot(cluster, topic)
+  // The pending snapshot's controller: a snapshot can run for over a minute, so leaving the tab
+  // or fetching again cancels it rather than leaving it running.
+  const inFlight = useRef<AbortController | null>(null)
+  useEffect(() => () => inFlight.current?.abort(), [])
 
   const set = <K extends keyof Form>(key: K, value: Form[K]) =>
     setForm((current) => ({ ...current, [key]: value }))
@@ -80,9 +84,19 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
     event.preventDefault()
     if (missing !== null) return
     setErrors({})
-    snapshot.mutate(toQuery(form), {
-      onError: (failure) => applyFieldError(failure, FORM_FIELDS, setErrors, toast.error),
-    })
+    inFlight.current?.abort()
+    const controller = new AbortController()
+    inFlight.current = controller
+    snapshot.mutate(
+      { query: toQuery(form), signal: controller.signal },
+      {
+        onError: (failure) => {
+          if (!controller.signal.aborted) {
+            applyFieldError(failure, FORM_FIELDS, setErrors, toast.error)
+          }
+        },
+      },
+    )
   }
 
   const json = () => JSON.stringify(shown ?? [], null, 2)
