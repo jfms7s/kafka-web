@@ -10,7 +10,7 @@ from kafka_web.api.schemas import (
     ConnectionView,
     StatusView,
 )
-from kafka_web.config.models import BASE_FIELDS, ClusterConfig, ClusterInput
+from kafka_web.config.models import BASE_FIELDS, ClusterConfig, ClusterInput, ClusterUpdate
 from kafka_web.config.store import ClusterStore
 from kafka_web.errors import KeyringUnavailable
 from kafka_web.kafka.registry import ConnectionRegistry
@@ -71,7 +71,7 @@ def get_cluster(name: str, store: StoreDep, registry: RegistryDep) -> ClusterVie
 @router.put("/clusters/{name}")
 def update_cluster(
     name: str,
-    inp: ClusterInput,
+    inp: ClusterUpdate,
     clusters: ClusterManagerDep,
     store: StoreDep,
     registry: RegistryDep,

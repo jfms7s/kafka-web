@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -382,6 +382,146 @@ describe('ClusterForm edit', () => {
     await user.clear(env)
     await user.type(env, 'prd')
     expect(readOnly).not.toBeChecked()
+  })
+})
+
+describe('ClusterForm turning read-only off on production', () => {
+  const PRODUCTION = { ...SAVED, name: 'prd-eu', env: 'prd', read_only: true } satisfies Schema<'ClusterView'>
+  const PUT_PATH = '/api/clusters/prd-eu'
+
+  async function uncheckReadOnlyAndSave(path = '/clusters/prd-eu/edit') {
+    const user = renderForm(path)
+    await screen.findByDisplayValue('b1:9094')
+    await user.click(screen.getByLabelText('Read-only'))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    return user
+  }
+
+  it('asks for the typed cluster name and sends it as confirm_name', async () => {
+    mockFetch(() => Response.json(PRODUCTION))
+    const user = await uncheckReadOnlyAndSave()
+
+    const dialog = await screen.findByRole('dialog')
+    expect(callsTo('PUT', PUT_PATH)).toHaveLength(0)
+    const confirm = within(dialog).getByRole('button', { name: 'Make writable' })
+    await user.type(within(dialog).getByRole('textbox'), 'prd-e')
+    expect(confirm).toBeDisabled()
+    await user.type(within(dialog).getByRole('textbox'), 'u')
+    await user.click(confirm)
+
+    await waitFor(() => expect(callsTo('PUT', PUT_PATH)).toHaveLength(1))
+    expect(await bodyOf(callsTo('PUT', PUT_PATH)[0])).toMatchObject({
+      read_only: false,
+      confirm_name: 'prd-eu',
+    })
+  })
+
+  it('saves nothing when the confirmation is cancelled', async () => {
+    mockFetch(() => Response.json(PRODUCTION))
+    const user = await uncheckReadOnlyAndSave()
+
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(callsTo('PUT', PUT_PATH)).toHaveLength(0)
+  })
+
+  it('asks too when the env is changed away from production in the same edit', async () => {
+    mockFetch(() => Response.json(PRODUCTION))
+    const user = renderForm('/clusters/prd-eu/edit')
+    const env = await screen.findByLabelText('Environment')
+    await user.clear(env)
+    await user.type(env, 'stg')
+    await user.click(screen.getByLabelText('Read-only'))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(callsTo('PUT', PUT_PATH)).toHaveLength(0)
+  })
+
+  it('does not ask on a non-production cluster', async () => {
+    mockFetch(() => Response.json({ ...SAVED, read_only: true }))
+    await uncheckReadOnlyAndSave('/clusters/stg-eu/edit')
+
+    await waitFor(() => expect(callsTo('PUT', '/api/clusters/stg-eu')).toHaveLength(1))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    const body = await bodyOf(callsTo('PUT', '/api/clusters/stg-eu')[0])
+    expect(body.read_only).toBe(false)
+    expect(body).not.toHaveProperty('confirm_name')
+  })
+})
+
+describe('ClusterForm keeping a cluster writable on production', () => {
+  const STG_PATH = '/api/clusters/stg-eu'
+
+  async function moveToProduction() {
+    const user = renderForm('/clusters/stg-eu/edit')
+    const env = await screen.findByLabelText('Environment')
+    await user.clear(env)
+    await user.type(env, 'prod')
+    return user
+  }
+
+  it('asks when a writable cluster moved to production has read-only unticked', async () => {
+    mockFetch(() => Response.json(SAVED))
+    const user = await moveToProduction()
+    expect(screen.getByLabelText('Read-only')).toBeChecked()
+    await user.click(screen.getByLabelText('Read-only'))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(callsTo('PUT', STG_PATH)).toHaveLength(0)
+    await user.type(within(dialog).getByRole('textbox'), 'stg-eu')
+    await user.click(within(dialog).getByRole('button', { name: 'Make writable' }))
+
+    await waitFor(() => expect(callsTo('PUT', STG_PATH)).toHaveLength(1))
+    expect(await bodyOf(callsTo('PUT', STG_PATH)[0])).toMatchObject({
+      env: 'prod',
+      read_only: false,
+      confirm_name: 'stg-eu',
+    })
+  })
+
+  it('asks when read-only was unticked before the env was changed to production', async () => {
+    mockFetch(() => Response.json({ ...SAVED, read_only: true }))
+    const user = renderForm('/clusters/stg-eu/edit')
+    await screen.findByDisplayValue('b1:9094')
+    await user.click(screen.getByLabelText('Read-only'))
+    const env = screen.getByLabelText('Environment')
+    await user.clear(env)
+    await user.type(env, 'prd')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(callsTo('PUT', STG_PATH)).toHaveLength(0)
+  })
+
+  it('saves a writable cluster moved to production as read-only without asking', async () => {
+    mockFetch(() => Response.json(SAVED))
+    const user = await moveToProduction()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callsTo('PUT', STG_PATH)).toHaveLength(1))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    const body = await bodyOf(callsTo('PUT', STG_PATH)[0])
+    expect(body).toMatchObject({ env: 'prod', read_only: true })
+    expect(body).not.toHaveProperty('confirm_name')
+  })
+
+  it('does not ask when an already writable production cluster is edited', async () => {
+    const writable = { ...SAVED, name: 'prd-eu', env: 'prd', read_only: false } satisfies Schema<'ClusterView'>
+    mockFetch(() => Response.json(writable))
+    const user = renderForm('/clusters/prd-eu/edit')
+    const region = await screen.findByDisplayValue('eu-west-1')
+    await user.clear(region)
+    await user.type(region, 'eu-central-1')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callsTo('PUT', '/api/clusters/prd-eu')).toHaveLength(1))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    const body = await bodyOf(callsTo('PUT', '/api/clusters/prd-eu')[0])
+    expect(body).toMatchObject({ region: 'eu-central-1', read_only: false })
+    expect(body).not.toHaveProperty('confirm_name')
   })
 })
 

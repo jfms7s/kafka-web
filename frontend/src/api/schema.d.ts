@@ -286,7 +286,8 @@ export interface components {
         };
         /**
          * ClusterInput
-         * @description API create/update body; carries write-only secrets that are never persisted in YAML.
+         * @description API create (and connection test) body; carries write-only secrets that are never persisted
+         *     in YAML. Updates use `ClusterUpdate`.
          */
         ClusterInput: {
             /** Name */
@@ -322,6 +323,53 @@ export interface components {
             truststore_base64?: string | null;
             /** Truststore Password */
             truststore_password?: string | null;
+        };
+        /**
+         * ClusterUpdate
+         * @description API update body. `read_only` omitted (or null) keeps the saved value, except that moving to
+         *     a production env from anything but a writable production cluster makes it read-only (as a
+         *     create would). Ending writable on production needs the cluster name in `confirm_name` unless
+         *     the cluster already was writable on production (`needs_writable_confirmation`).
+         */
+        ClusterUpdate: {
+            /** Name */
+            name: string;
+            /** Env */
+            env: string;
+            /** Region */
+            region?: string | null;
+            /** Bootstrap Servers */
+            bootstrap_servers: string;
+            /**
+             * Security Protocol
+             * @default PLAINTEXT
+             * @enum {string}
+             */
+            security_protocol: "PLAINTEXT" | "SSL" | "SASL_PLAINTEXT" | "SASL_SSL";
+            /** Sasl Mechanism */
+            sasl_mechanism?: ("PLAIN" | "SCRAM-SHA-256" | "SCRAM-SHA-512") | null;
+            /** Sasl Username */
+            sasl_username?: string | null;
+            /**
+             * Read Only
+             * @description Omitted or null keeps the saved value; moving to a production env from anything but a writable production cluster makes it true
+             */
+            read_only?: boolean | null;
+            /** Extra */
+            extra?: {
+                [key: string]: string;
+            };
+            /** Sasl Password */
+            sasl_password?: string | null;
+            /** Truststore Base64 */
+            truststore_base64?: string | null;
+            /** Truststore Password */
+            truststore_password?: string | null;
+            /**
+             * Confirm Name
+             * @description Must equal the saved cluster name when the result is writable and either the saved cluster was read-only with the saved or new env a production env, or the new env is a production env and the saved cluster was not writable on production
+             */
+            confirm_name?: string | null;
         };
         /** ClusterView */
         ClusterView: {
@@ -880,7 +928,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ClusterInput"];
+                "application/json": components["schemas"]["ClusterUpdate"];
             };
         };
         responses: {

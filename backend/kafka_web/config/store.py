@@ -19,7 +19,7 @@ from typing import Any
 
 import yaml
 
-from kafka_web.config.models import BASE_FIELDS, ClusterConfig, ClusterInput
+from kafka_web.config.models import BASE_FIELDS, ClusterConfig, ClusterInput, ClusterUpdate
 from kafka_web.config.secrets import SecretStore
 from kafka_web.config.truststore import CertSummary, summarize_pem, truststore_b64_to_pem
 from kafka_web.errors import (
@@ -266,10 +266,14 @@ class ClusterStore:
                 raise
             return cfg
 
-    def update(self, name: str, inp: ClusterInput) -> ClusterConfig:
+    def update(self, name: str, inp: ClusterInput | ClusterUpdate) -> ClusterConfig:
+        """Save `inp` over the cluster `name`. A `ClusterUpdate` is resolved against the record
+        read under the lock, so a concurrent update cannot leave it deciding on stale values."""
         with self._lock:
             clusters = self.list()
             existing = self._find(clusters, name)
+            if isinstance(inp, ClusterUpdate):
+                inp = inp.resolve(existing)
             cfg, pem, password = self.materialize(inp, existing=existing)
             pem_path = self._pem_path(name)
             # Snapshot what the writes below replace, so a failed YAML write can put it back.

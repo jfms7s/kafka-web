@@ -10,7 +10,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from kafka_web.config.models import ClusterConfig, ClusterInput
+from kafka_web.config.models import ClusterConfig, ClusterInput, ClusterUpdate
 from kafka_web.config.store import ClusterStore
 from kafka_web.errors import Conflict
 from kafka_web.kafka.client_config import base_config
@@ -38,12 +38,17 @@ class ClusterManager:
         """Save a new cluster with its secrets; a new cluster has no connection to close."""
         return self._store.create(inp)
 
-    def update(self, name: str, inp: ClusterInput) -> ClusterConfig:
+    def update(self, name: str, edit: ClusterUpdate) -> ClusterConfig:
         """Save an edit. An invalid edit is refused before the connection is touched; a valid
-        one closes the connection (stopping its live streams) before and after the write."""
-        self._store.materialize(inp, existing=self._store.get(name))  # reject before disturbing
+        one closes the connection (stopping its live streams) before and after the write.
+
+        The early check runs on a record read outside the store's lock; the store resolves `edit`
+        again against the record it overwrites, so a concurrent update is never decided on stale
+        values (an edit that this re-check refuses saves nothing)."""
+        saved = self._store.get(name)
+        self._store.materialize(edit.resolve(saved), existing=saved)  # reject before disturbing
         self._registry.disconnect(name)  # closes the connection and stops its live streams
-        cfg = self._store.update(name, inp)
+        cfg = self._store.update(name, edit)
         # A connect racing the update may have cached the old settings.
         self._registry.disconnect(name)
         return cfg
