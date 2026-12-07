@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { ApiError } from '../api/client'
+import { applyFieldError } from '../api/fieldErrors'
+import type { FieldErrors } from '../api/fieldErrors'
 import { useCluster } from '../api/hooks/clusters'
 import { MAX_UPLOAD_BYTES, usePublishBulk, usePublishMessage } from '../api/hooks/publish'
 import type { BatchResult } from '../api/hooks/publish'
@@ -11,8 +12,6 @@ import { BUTTON, INPUT, TABLE, TH } from '../components/styles'
 
 const MAX_FAILURES_SHOWN = 200
 const SNIFF_BYTES = 4096
-
-type FieldErrors = Partial<Record<string, string>>
 
 /** Same rule as the server: a first non-blank character of `[` means JSON, anything else CSV. */
 const BOM = String.fromCharCode(0xfeff)
@@ -80,13 +79,7 @@ function SinglePublish({ cluster, topic }: { cluster: string; topic: string }) {
       {
         onSuccess: (result) =>
           toast.success(`Published to partition ${result.partition}, offset ${result.offset}.`),
-        onError: (failure) => {
-          if (failure instanceof ApiError && failure.field && SINGLE_FIELDS.includes(failure.field)) {
-            setErrors({ [failure.field]: failure.message })
-          } else {
-            toast.error(failure)
-          }
-        },
+        onError: (failure) => applyFieldError(failure, SINGLE_FIELDS, setErrors, toast.error),
       },
     )
   }
@@ -194,13 +187,7 @@ function BulkUpload({ cluster, topic }: { cluster: string; topic: string }) {
       },
       {
         onSuccess: setResult,
-        onError: (failure) => {
-          if (failure instanceof ApiError && failure.field && BULK_FIELDS.includes(failure.field)) {
-            setErrors({ [failure.field]: failure.message })
-          } else {
-            toast.error(failure)
-          }
-        },
+        onError: (failure) => applyFieldError(failure, BULK_FIELDS, setErrors, toast.error),
       },
     )
   }

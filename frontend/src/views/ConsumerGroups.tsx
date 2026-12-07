@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useParams } from 'react-router'
+import { applyFieldError } from '../api/fieldErrors'
+import type { FieldErrors } from '../api/fieldErrors'
 import { useCluster } from '../api/hooks/clusters'
 import { groupsPath, useCreateGroup, useGroups } from '../api/hooks/groups'
 import type { CreateGroupRequest } from '../api/hooks/groups'
@@ -101,6 +103,9 @@ export function ConsumerGroups() {
   )
 }
 
+/** The API field names the create form shows an error under; others are toasted. */
+const CREATE_FIELDS = ['group_id', 'topic']
+
 function CreateGroupForm({ cluster, onDone }: { cluster: string; onDone: () => void }) {
   const toast = useToast()
   const create = useCreateGroup(cluster)
@@ -108,7 +113,7 @@ function CreateGroupForm({ cluster, onDone }: { cluster: string; onDone: () => v
   const [groupId, setGroupId] = useState('')
   const [topic, setTopic] = useState('')
   const [start, setStart] = useState<CreateGroupRequest['start']>('earliest')
-  const [errors, setErrors] = useState<{ group_id?: string; topic?: string }>({})
+  const [errors, setErrors] = useState<FieldErrors>({})
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
@@ -125,7 +130,7 @@ function CreateGroupForm({ cluster, onDone }: { cluster: string; onDone: () => v
           toast.success(`Created group ${created.group_id}.`)
           onDone()
         },
-        onError: (failure) => toast.error(failure),
+        onError: (failure) => applyFieldError(failure, CREATE_FIELDS, setErrors, toast.error),
       },
     )
   }

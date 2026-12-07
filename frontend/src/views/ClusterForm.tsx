@@ -2,6 +2,8 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError } from '../api/client'
+import { applyFieldError } from '../api/fieldErrors'
+import type { FieldErrors } from '../api/fieldErrors'
 import {
   useCluster,
   useCreateCluster,
@@ -21,6 +23,20 @@ const MECHANISMS: Mechanism[] = ['PLAIN', 'SCRAM-SHA-256', 'SCRAM-SHA-512']
 const TRUSTSTORE_REQUIRED = 'Truststore is required for TLS'
 const NO_PASSWORD = 'Password is required (none is saved)'
 const KEEP_HINT = 'Leave blank to keep the saved value'
+/** The API field names this form shows an error under; errors for any other field are toasted. */
+const FORM_FIELDS = [
+  'name',
+  'env',
+  'region',
+  'bootstrap_servers',
+  'security_protocol',
+  'sasl_mechanism',
+  'sasl_username',
+  'sasl_password',
+  'truststore',
+  'truststore_password',
+  'extra',
+]
 
 const usesTls = (p: Protocol) => p === 'SSL' || p === 'SASL_SSL'
 const usesSasl = (p: Protocol) => p === 'SASL_PLAINTEXT' || p === 'SASL_SSL'
@@ -44,7 +60,6 @@ interface FormState {
   extra: string
 }
 
-type FieldErrors = Partial<Record<string, string>>
 type TestResult = { ok: true } | { ok: false; message: string }
 
 const formatExtra = (extra: Record<string, string>) =>
@@ -208,13 +223,6 @@ function FormBody({ saved }: { saved?: ClusterView }) {
     return input
   }
 
-  function reportServerError(error: unknown) {
-    if (error instanceof ApiError && error.field) {
-      setErrors({ [error.field]: error.message })
-    } else {
-      toast.error(error)
-    }
-  }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -224,7 +232,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
       await (editing ? update.mutateAsync(input) : create.mutateAsync(input))
       await navigate('/')
     } catch (error) {
-      reportServerError(error)
+      applyFieldError(error, FORM_FIELDS, setErrors, toast.error)
     }
   }
 

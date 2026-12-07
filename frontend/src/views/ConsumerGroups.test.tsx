@@ -162,6 +162,46 @@ describe('ConsumerGroups create', () => {
     expect(screen.getByRole('textbox', { name: 'Group id' })).toHaveValue('billing')
   })
 
+  it('shows a server error for the group id under that input', async () => {
+    const user = setup({
+      create: () =>
+        Response.json(
+          { code: 'validation_failed', message: 'group_id: too long', field: 'group_id' },
+          { status: 422 },
+        ),
+    })
+    await screen.findByRole('link', { name: 'billing' })
+    await user.click(screen.getByRole('button', { name: 'Create group' }))
+    await user.type(screen.getByRole('textbox', { name: 'Group id' }), 'fresh')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Topic' }), 'orders')
+
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+
+    const input = screen.getByRole('textbox', { name: 'Group id' })
+    await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'))
+    expect(input).toHaveAccessibleDescription('group_id: too long')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('toasts a server error for a field the form does not have', async () => {
+    const user = setup({
+      create: () =>
+        Response.json(
+          { code: 'validation_failed', message: 'start: invalid value', field: 'start_offset' },
+          { status: 422 },
+        ),
+    })
+    await screen.findByRole('link', { name: 'billing' })
+    await user.click(screen.getByRole('button', { name: 'Create group' }))
+    await user.type(screen.getByRole('textbox', { name: 'Group id' }), 'fresh')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Topic' }), 'orders')
+
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('start: invalid value')
+    expect(screen.getByRole('textbox', { name: 'Group id' })).not.toHaveAttribute('aria-invalid')
+  })
+
   it('is not offered on a read-only cluster', async () => {
     setup({ readOnly: true })
     await screen.findByRole('link', { name: 'billing' })

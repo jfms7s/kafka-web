@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
+import { applyFieldError } from '../api/fieldErrors'
+import type { FieldErrors } from '../api/fieldErrors'
 import { useCluster } from '../api/hooks/clusters'
 import {
   groupsPath,
@@ -246,6 +248,9 @@ interface RowState {
   target: string
 }
 
+/** The API field names the reset form shows an error under; others are toasted. */
+const RESET_FIELDS = ['topic', 'timestamp', 'shift']
+
 const rowKey = (o: GroupOffset) => `${o.topic}/${o.partition}`
 const defaultRow = (o: GroupOffset): RowState => ({
   selected: true,
@@ -284,6 +289,7 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
   const [shift, setShift] = useState('')
   const [rowEdits, setRowEdits] = useState<Record<string, RowState>>({})
   const [formError, setFormError] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [plan, setPlan] = useState<{ spec: ResetSpec; targets: ResetTarget[] } | null>(null)
 
   const topic = topics.includes(topicChoice) ? topicChoice : (topics[0] ?? '')
@@ -328,9 +334,10 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
       return
     }
     setFormError(null)
+    setFieldErrors({})
     preview.mutate(spec, {
       onSuccess: (targets) => setPlan({ spec, targets }),
-      onError: (failure) => toast.error(failure),
+      onError: (failure) => applyFieldError(failure, RESET_FIELDS, setFieldErrors, toast.error),
     })
   }
 
@@ -343,7 +350,7 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
       { topic: plan.spec.topic, strategy: 'to_offset', partitions, confirm },
       {
         onSuccess: () => toast.success(`Offsets of ${group} reset.`),
-        onError: (failure) => toast.error(failure),
+        onError: (failure) => applyFieldError(failure, RESET_FIELDS, setFieldErrors, toast.error),
         onSettled: () => setPlan(null),
       },
     )
@@ -353,7 +360,7 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
     <>
       <form onSubmit={requestReset} className="space-y-3">
         <div className="flex flex-wrap items-end gap-4">
-          <Field label="Topic">
+          <Field label="Topic" error={fieldErrors.topic}>
             {(props) => (
               <select
                 {...props}
@@ -386,7 +393,7 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
             )}
           </Field>
           {strategy === 'timestamp' && (
-            <Field label="Timestamp">
+            <Field label="Timestamp" error={fieldErrors.timestamp}>
               {(props) => (
                 <input
                   {...props}
@@ -399,7 +406,7 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
             </Field>
           )}
           {strategy === 'shift_by' && (
-            <Field label="Shift by">
+            <Field label="Shift by" error={fieldErrors.shift}>
               {(props) => (
                 <input
                   {...props}
