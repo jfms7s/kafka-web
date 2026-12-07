@@ -103,6 +103,16 @@ def test_describe_group_with_members_and_lag(harness: Harness) -> None:
     }
 
 
+def test_describe_group_with_a_percent_encoded_id(harness: Harness) -> None:
+    # Group ids can hold any character; the route gets the decoded id.
+    harness.admin.descriptions["billing #1"] = group_description("billing #1", "EMPTY")
+
+    response = harness.client.get(f"{GROUPS}/billing%20%231")
+
+    assert response.status_code == 200
+    assert response.json()["group_id"] == "billing #1"
+
+
 def test_unknown_group_is_404(harness: Harness) -> None:
     response = harness.client.get(f"{GROUPS}/ghost")
 

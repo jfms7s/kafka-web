@@ -86,7 +86,7 @@ describe('TopicBrowser', () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
   })
 
-  it('navigates to the topic detail with an encoded name', async () => {
+  it('navigates to the topic detail of a name with legal punctuation, unchanged', async () => {
     const user = setup()
 
     const link = await screen.findByRole('link', { name: 'orders.v1_x-y' })

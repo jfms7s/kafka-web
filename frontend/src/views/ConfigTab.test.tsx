@@ -62,7 +62,7 @@ function setup(respond?: () => Response) {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('ConfigTab', () => {
-  it('requests the config of the URL-encoded topic', async () => {
+  it('requests the config of a topic whose name has legal punctuation, unchanged', async () => {
     setup()
     await screen.findByText('retention.ms')
 
