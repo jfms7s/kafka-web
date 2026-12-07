@@ -108,7 +108,7 @@ MAX_BOOTSTRAP_SERVERS = 20
 MAX_BOOTSTRAP_ENTRY_LENGTH = 255
 # RFC 1123 labels, plus `_` (docker-compose service names); ASCII only.
 _HOST_LABEL = r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
-_HOSTNAME = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*")
+_HOSTNAME = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*\.?")  # a final dot (FQDN) is fine
 _DOTTED_NUMBERS = re.compile(r"[0-9.]+")
 _PORT = re.compile(r"[0-9]{1,5}")
 
@@ -127,6 +127,9 @@ def _bootstrap_entry_problem(entry: str) -> str | None:
         address, bracket, rest = entry[1:].partition("]")
         if not bracket or not rest.startswith(":"):
             return "is not host:port ([IPv6]:port)"
+        if "%" in address:
+            # ipaddress accepts any text as a zone id, which would let arbitrary bytes through.
+            return "is not a valid IPv6 address in brackets (no zone id)"
         try:
             ipaddress.IPv6Address(address)
         except ValueError:
@@ -152,7 +155,8 @@ def _bootstrap_entry_problem(entry: str) -> str | None:
 
 def validate_bootstrap_servers(servers: str) -> str:
     """Accept only a comma-separated list of up to 20 `host:port` entries (whitespace around
-    entries allowed). Raises `ValidationFailed` on `bootstrap_servers`."""
+    entries allowed, and dropped from the returned value). Raises `ValidationFailed` on
+    `bootstrap_servers`."""
     entries = [part.strip() for part in servers.split(",")]
     if len(entries) > MAX_BOOTSTRAP_SERVERS:
         raise ValidationFailed(
@@ -164,7 +168,8 @@ def validate_bootstrap_servers(servers: str) -> str:
             raise ValidationFailed(
                 f"bootstrap_servers: entry {position} {problem}", field="bootstrap_servers"
             )
-    return servers
+    # The stripped entries, so stray whitespace is neither saved nor unbounded in length.
+    return ",".join(entries)
 
 
 def to_validation_failed(exc: ValidationError) -> ValidationFailed:

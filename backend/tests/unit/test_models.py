@@ -399,7 +399,8 @@ def make_input(bootstrap_servers: str) -> ClusterInput:
         "localhost:1",
         "localhost:65535",
         "b1:9092,b2:9092,b3:9092",
-        " b1:9092 , b2:9092 ",  # whitespace around entries is stripped when connecting
+        " b1:9092 , b2:9092 ",  # whitespace around entries is dropped
+        "kafka.example.com.:9092",  # a fully qualified name with its final dot
         "kafka-0.kafka.svc.cluster.local:9092",
         "kafka_1:9092",  # docker-compose style names
         "B1.Example.COM:9093",
@@ -411,7 +412,13 @@ def make_input(bootstrap_servers: str) -> ClusterInput:
     ],
 )
 def test_input_accepts_host_port_lists(servers: str):
-    assert make_input(servers).bootstrap_servers == servers.strip()
+    assert make_input(servers).bootstrap_servers == ",".join(
+        entry.strip() for entry in servers.split(",")
+    )
+
+
+def test_input_drops_whitespace_however_much_there_is():
+    assert make_input(" " * 100_000 + "a:1").bootstrap_servers == "a:1"
 
 
 @pytest.mark.parametrize(
@@ -432,6 +439,10 @@ def test_input_accepts_host_port_lists(servers: str):
         ("::1:9092", "host:port"),
         ("[::1]", "host:port"),
         ("[nope]:9092", "IPv6"),
+        ("[fe80::1%eth0]:9092", "zone"),
+        ("[::1%x;y@z]:9092", "zone"),
+        ("[::1%\x00]:9092", "zone"),
+        ("b1..:9092", "host"),
         ("[10.0.0.1]:9092", "IPv6"),
         ("256.1.1.1:9092", "host"),
         ("1.2.3:9092", "host"),
