@@ -11,8 +11,8 @@ below overrides the ones before it:
 5. Per client type: the throwaway-group consumer keys, then `FORCED`, then callbacks.
 
 Steps 1-4 produce the base dict (`base_config`); `admin_config`, `producer_config`,
-`consumer_config` and `snapshot_consumer_config` apply step 5 (and the producer defaults, under
-the base) to it.
+`consumer_config`, `snapshot_consumer_config`, `stream_consumer_config` apply step 5 (and the
+producer defaults, under the base) to it.
 """
 
 import uuid
@@ -39,6 +39,13 @@ FORCED = {"allow.auto.create.topics": "false"}
 # minimum follows `count` (never below SNAPSHOT_MIN_QUEUED_MESSAGES); the byte cap is per client.
 SNAPSHOT_MIN_QUEUED_MESSAGES = 1_000
 SNAPSHOT_QUEUED_MAX_KBYTES = 4_096
+# Stream consumers only: a replay stops polling while the browser is behind and relies on
+# librdkafka to stop fetching once its prefetch is full. The defaults (64 MiB, 100,000 messages
+# per partition) would let a stalled replay hold far more than the stream's own queue. Smaller
+# caps cost throughput, since every refill of an emptied prefetch waits a fetch round trip:
+# against a mock cluster 1 MiB ran a replay at ~12k msg/s and 256 KiB at ~5k msg/s, while 4 MiB
+# and more kept up with the drain (~27k msg/s) on that small topic; 8 MiB leaves headroom.
+STREAM_QUEUED_MAX_KBYTES = 8_192
 # Forced over `extra` on TLS clusters (step 4).
 TLS_VERIFICATION = {
     "enable.ssl.certificate.verification": "true",
@@ -131,4 +138,14 @@ def snapshot_consumer_config(base: dict[str, str], *, count: int) -> dict[str, A
         **consumer_config(base, partition_eof=True),
         "queued.min.messages": str(max(count, SNAPSHOT_MIN_QUEUED_MESSAGES)),
         "queued.max.messages.kbytes": str(SNAPSHOT_QUEUED_MAX_KBYTES),
+    }
+
+
+def stream_consumer_config(
+    base: dict[str, str], *, error_cb: Callable[[Any], None]
+) -> dict[str, Any]:
+    """`consumer_config` for a live stream (no EOF events), with the prefetch queue bounded."""
+    return {
+        **consumer_config(base, partition_eof=False, error_cb=error_cb),
+        "queued.max.messages.kbytes": str(STREAM_QUEUED_MAX_KBYTES),
     }
