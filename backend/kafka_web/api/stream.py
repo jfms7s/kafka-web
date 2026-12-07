@@ -1,4 +1,4 @@
-"""Live stream WebSocket (spec §4): bridges a `StreamWorker` thread to the browser.
+"""Live stream WebSocket (spec §4): bridges a live-stream worker thread to the browser.
 
 Frames sent: `{"type": "messages", "items": [...]}` (at most 100 per frame, flushed at least every
 100 ms), `{"type": "dropped", "count": n}` (the bounded queue overflowed), `{"type": "error",
@@ -17,7 +17,7 @@ import json
 import logging
 import threading
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from confluent_kafka import Message
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
@@ -26,8 +26,8 @@ from pydantic import ValidationError
 from kafka_web.api.deps import get_registry
 from kafka_web.api.security import request_is_same_origin
 from kafka_web.errors import AppError, BrokerError, validation_failed_from
+from kafka_web.kafka.consumer import validate_start
 from kafka_web.kafka.registry import ConnectionRegistry
-from kafka_web.services.consume import validate_start
 from kafka_web.services.decode import to_message_view
 from kafka_web.services.stream import BoundedDropQueue, StreamParams, StreamWorker
 
@@ -56,6 +56,25 @@ class _End:
 _CLIENT_STOPPED = _End(code=_CLOSE_NORMAL)
 _CLIENT_GONE = _End()
 _CLUSTER_CHANGED = _End({"type": "closed", "reason": "cluster_changed"}, _CLOSE_GOING_AWAY)
+
+
+class _Worker(Protocol):
+    """What the bridge needs from a worker thread: the queue it fills, the event that stops it,
+    the error it died of, and the `threading.Thread` lifecycle."""
+
+    @property
+    def queue(self) -> BoundedDropQueue[Message]: ...
+    @property
+    def stop_event(self) -> threading.Event: ...
+    @property
+    def error(self) -> AppError | None: ...
+    @property
+    def ident(self) -> int | None: ...
+    @property
+    def name(self) -> str: ...
+    def start(self) -> None: ...
+    def join(self, timeout: float | None = None) -> None: ...
+    def is_alive(self) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -136,9 +155,7 @@ async def stream(
     await _finish(ws, end)
 
 
-async def _run(
-    ws: WebSocket, registry: ConnectionRegistry, name: str, worker: StreamWorker
-) -> _End:
+async def _run(ws: WebSocket, registry: ConnectionRegistry, name: str, worker: _Worker) -> _End:
     """Run the worker for as long as the stream lives; always stops, joins and unregisters it
     before returning, so the final frame/close reaches the client after the cleanup."""
     stop, queue = worker.stop_event, worker.queue
@@ -163,7 +180,7 @@ async def _run(
 
 
 async def _pump(
-    ws: WebSocket, queue: BoundedDropQueue[Message], worker: StreamWorker, stop: threading.Event
+    ws: WebSocket, queue: BoundedDropQueue[Message], worker: _Worker, stop: threading.Event
 ) -> _End:
     receiver = asyncio.create_task(_receive(ws, stop))
     try:

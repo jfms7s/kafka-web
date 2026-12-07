@@ -7,8 +7,8 @@ from confluent_kafka import OFFSET_END, KafkaError, KafkaException
 from pydantic import ValidationError
 
 from kafka_web.errors import BrokerError, NotFound, ValidationFailed
+from kafka_web.kafka.consumer import validate_start
 from kafka_web.services import stream as stream_service
-from kafka_web.services.consume import validate_start
 from kafka_web.services.decode import MessageView, to_message_view
 from kafka_web.services.stream import BoundedDropQueue, StreamParams, StreamWorker
 from tests.fakes import ErrorEvent, FakeMessage, LiveConsumers, LiveFakeConsumer, eof

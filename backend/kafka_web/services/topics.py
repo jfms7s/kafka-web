@@ -11,9 +11,8 @@ from confluent_kafka.admin import (
     ResourceType,
 )
 
-from kafka_web.errors import NotFound
 from kafka_web.kafka.errors import call_with_timeout
-from kafka_web.kafka.topic_lookup import find_topic
+from kafka_web.kafka.topic_lookup import find_topic_with_partitions
 from kafka_web.services.humanize import humanize_config_value
 
 DEFAULT_TIMEOUT_S = 10.0
@@ -74,9 +73,7 @@ def list_topics(admin: AdminClient, timeout: float = DEFAULT_TIMEOUT_S) -> list[
 
 
 def _partition_details(admin: AdminClient, topic: str, timeout: float) -> list[PartitionDetail]:
-    found = find_topic(admin, topic, timeout)
-    if not found.partitions:
-        raise NotFound(f"Topic {topic!r} does not exist", code="topic_not_found")
+    found = find_topic_with_partitions(admin, topic, timeout)
     return [
         PartitionDetail(id=p.id, leader=p.leader, replicas=list(p.replicas), isr=list(p.isrs))
         for _, p in sorted(found.partitions.items())

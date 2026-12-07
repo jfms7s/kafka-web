@@ -26,14 +26,14 @@ from pydantic import BaseModel, Field
 
 from kafka_web.errors import AppError
 from kafka_web.kafka.client_config import consumer_config
-from kafka_web.kafka.errors import call_with_timeout, map_kafka_exception
-from kafka_web.services.consume import (
+from kafka_web.kafka.consumer import (
     SETUP_BUDGET_S,
     Budget,
     fetch_watermarks,
     lookup_timestamp_offsets,
     partition_ids,
 )
+from kafka_web.kafka.errors import call_with_timeout, map_kafka_exception
 from kafka_web.services.offsets import INT32_MAX, INT64_MAX, plan_start_offsets
 
 QUEUE_SIZE = 1000

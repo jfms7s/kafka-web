@@ -1,6 +1,6 @@
 /**
  * Where a consume starts: the rules shared by the snapshot (Messages tab) and the live stream
- * (Live tab), as the backend shares them in `services/consume.validate_start`.
+ * (Live tab), as the backend shares them in `kafka/consumer.validate_start`.
  */
 
 /** Every start mode the backend knows. The live stream has no `earliest`. */
