@@ -41,3 +41,7 @@ updates:
     groups:
       backend-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # mutmut is pinned exactly and only runs in the scheduled mutation job, so a bump
+      # would pass PR CI and first fail there. Bump it by hand.
+      - dependency-name: mutmut
