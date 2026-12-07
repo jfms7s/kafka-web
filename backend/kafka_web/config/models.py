@@ -126,7 +126,8 @@ class ClusterBase(BaseModel):
     sasl_mechanism: SaslMechanism | None = None
     sasl_username: str | None = None
     # Omitted (or null) means "decide from env": read-only for a production env, else writable.
-    # An explicit value always wins. Resolved here so the API and clusters.yaml agree.
+    # An explicit value always wins. Resolved here so the API and clusters.yaml agree. An update
+    # (`ClusterUpdate`) keeps the saved value instead.
     read_only: bool = False
     extra: dict[str, str] = Field(default_factory=dict)
 
@@ -225,7 +226,8 @@ _TLS_VERIFICATION_EXTRA = (
 
 
 class ClusterInput(ClusterBase):
-    """API create/update body; carries write-only secrets that are never persisted in YAML."""
+    """API create (and connection test) body; carries write-only secrets that are never persisted
+    in YAML. Updates use `ClusterUpdate`."""
 
     sasl_password: SecretStr | None = None
     truststore_base64: str | None = Field(default=None, repr=False)
@@ -255,3 +257,36 @@ class ClusterInput(ClusterBase):
                     field="extra",
                 )
         return extra
+
+
+class ClusterUpdate(ClusterInput):
+    """API update body. `read_only` omitted (or null) keeps the saved value instead of following
+    env, and turning it off on a production cluster needs the cluster name in `confirm_name`."""
+
+    read_only: bool | None = Field(
+        default=None, description="Omitted or null keeps the saved value"
+    )
+    confirm_name: str | None = Field(
+        default=None,
+        description="Must equal the saved cluster name to turn read_only off when the saved or "
+        "the new env is a production env",
+    )
+
+    # Same name as the base validator, so it replaces it: an update never derives from env.
+    @model_validator(mode="before")
+    @classmethod
+    def _read_only_defaults_from_env(cls, data: Any) -> Any:
+        return data
+
+    def resolve(self, saved: ClusterConfig) -> ClusterInput:
+        """The input to save over `saved`; refuses an unconfirmed switch-off on production."""
+        read_only = saved.read_only if self.read_only is None else self.read_only
+        production = is_production_env(saved.env) or is_production_env(self.env)
+        if saved.read_only and not read_only and production and self.confirm_name != saved.name:
+            raise ValidationFailed(
+                f"confirm_name: type {saved.name!r} to make this production cluster writable",
+                code="confirmation_mismatch",
+                field="confirm_name",
+            )
+        fields = self.model_dump(exclude={"confirm_name"})
+        return ClusterInput(**{**fields, "read_only": read_only})

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from confluent_kafka import KafkaError, KafkaException
 
-from kafka_web.config.models import ClusterInput
+from kafka_web.config.models import ClusterInput, ClusterUpdate
 from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
 from kafka_web.errors import BrokerError, ValidationFailed
@@ -190,9 +190,8 @@ def test_update_racing_a_connect_leaves_no_stale_connection(
     connector.start()
     assert entered.wait(timeout=5)  # connect with the old settings is in flight
 
-    updater = threading.Thread(
-        target=manager.update, args=("dev", plaintext(bootstrap_servers="b2:9092"))
-    )
+    edit = ClusterUpdate(name="dev", env="dev", bootstrap_servers="b2:9092")
+    updater = threading.Thread(target=manager.update, args=("dev", edit))
     updater.start()
     time.sleep(0.05)
     release.set()

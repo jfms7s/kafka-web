@@ -286,7 +286,8 @@ export interface components {
         };
         /**
          * ClusterInput
-         * @description API create/update body; carries write-only secrets that are never persisted in YAML.
+         * @description API create (and connection test) body; carries write-only secrets that are never persisted
+         *     in YAML. Updates use `ClusterUpdate`.
          */
         ClusterInput: {
             /** Name */
@@ -322,6 +323,51 @@ export interface components {
             truststore_base64?: string | null;
             /** Truststore Password */
             truststore_password?: string | null;
+        };
+        /**
+         * ClusterUpdate
+         * @description API update body. `read_only` omitted (or null) keeps the saved value instead of following
+         *     env, and turning it off on a production cluster needs the cluster name in `confirm_name`.
+         */
+        ClusterUpdate: {
+            /** Name */
+            name: string;
+            /** Env */
+            env: string;
+            /** Region */
+            region?: string | null;
+            /** Bootstrap Servers */
+            bootstrap_servers: string;
+            /**
+             * Security Protocol
+             * @default PLAINTEXT
+             * @enum {string}
+             */
+            security_protocol: "PLAINTEXT" | "SSL" | "SASL_PLAINTEXT" | "SASL_SSL";
+            /** Sasl Mechanism */
+            sasl_mechanism?: ("PLAIN" | "SCRAM-SHA-256" | "SCRAM-SHA-512") | null;
+            /** Sasl Username */
+            sasl_username?: string | null;
+            /**
+             * Read Only
+             * @description Omitted or null keeps the saved value
+             */
+            read_only?: boolean | null;
+            /** Extra */
+            extra?: {
+                [key: string]: string;
+            };
+            /** Sasl Password */
+            sasl_password?: string | null;
+            /** Truststore Base64 */
+            truststore_base64?: string | null;
+            /** Truststore Password */
+            truststore_password?: string | null;
+            /**
+             * Confirm Name
+             * @description Must equal the saved cluster name to turn read_only off when the saved or the new env is a production env
+             */
+            confirm_name?: string | null;
         };
         /** ClusterView */
         ClusterView: {
@@ -880,7 +926,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ClusterInput"];
+                "application/json": components["schemas"]["ClusterUpdate"];
             };
         };
         responses: {

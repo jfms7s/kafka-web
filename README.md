@@ -112,9 +112,13 @@ from the keyring, is shown as *unusable* with the reason.
 - A cluster with `read_only: true` rejects every write with `403 read_only_cluster`: publish
   (single and bulk), reset offsets, create group, delete group.
 - `read_only` defaults to `true` when `env` is a production env (`prd`, `prod` or `production`, any
-  case) and to `false` otherwise, wherever the cluster comes from: the form, `POST`/`PUT
-  /api/clusters` without `read_only`, or a hand-written `clusters.yaml` entry without it. An explicit
-  `read_only: false` still wins. Saving writes the resolved value to `clusters.yaml`.
+  case) and to `false` otherwise when a cluster is added: the form, `POST /api/clusters` without
+  `read_only`, or a hand-written `clusters.yaml` entry without it. An explicit `read_only: false`
+  still wins. Saving writes the resolved value to `clusters.yaml`.
+- `PUT /api/clusters/<name>` without `read_only` (or with `null`) keeps the saved value; it is not
+  derived from `env` again. Turning `read_only` from `true` to `false` when the saved or the new `env`
+  is a production env needs `confirm_name` equal to the cluster name (the form asks you to type it);
+  otherwise it is `422 confirmation_mismatch` on `confirm_name` and nothing is saved.
 - Otherwise the destructive actions need a **typed confirmation** (the UI asks you to type the name;
   the API field is `confirm`): reset offsets and delete group take the group id, bulk publish takes the
   topic name. A mismatch is `422 confirmation_mismatch`.

@@ -4,6 +4,7 @@ import type { components } from '../schema'
 
 export type ClusterView = components['schemas']['ClusterView']
 export type ClusterInput = components['schemas']['ClusterInput']
+export type ClusterUpdate = components['schemas']['ClusterUpdate']
 export type ConnectionView = components['schemas']['ConnectionView']
 
 /** The edit form's route; the name goes into a URL path segment. */
@@ -68,7 +69,7 @@ export const useCreateCluster = () =>
   useClusterMutation((body: ClusterInput) => unwrap(api.POST('/api/clusters', { body })))
 
 export const useUpdateCluster = (name: string) =>
-  useClusterMutation((body: ClusterInput) =>
+  useClusterMutation((body: ClusterUpdate) =>
     unwrap(api.PUT('/api/clusters/{name}', { params: { path: { name } }, body })),
   )
 

@@ -301,6 +301,129 @@ def test_update_cannot_rename(client: TestClient):
     assert_error(response, 422, "name_immutable", "name")
 
 
+# --- read_only on update: kept when omitted, typed confirmation to turn it off on production -----
+
+
+def read_only_of(client: TestClient, name: str) -> bool:
+    return client.get(f"/api/clusters/{name}").json()["read_only"]
+
+
+@pytest.mark.parametrize("omitted", [{}, {"read_only": None}], ids=["absent", "null"])
+def test_update_without_read_only_keeps_a_hand_set_read_only(client: TestClient, omitted: dict):
+    client.post("/api/clusters", json=plaintext_body(read_only=True))
+
+    response = client.put("/api/clusters/dev", json=plaintext_body(region="eu", **omitted))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["read_only"] is True
+    assert read_only_of(client, "dev") is True
+
+
+def test_update_without_read_only_keeps_a_writable_production_cluster_writable(client: TestClient):
+    client.post("/api/clusters", json=plaintext_body(name="p", env="prd", read_only=False))
+
+    response = client.put("/api/clusters/p", json=plaintext_body(name="p", env="prd"))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["read_only"] is False
+
+
+def test_update_without_read_only_keeps_a_production_cluster_read_only(client: TestClient):
+    client.post("/api/clusters", json=plaintext_body(name="p", env="prd"))
+
+    response = client.put("/api/clusters/p", json=plaintext_body(name="p", env="prd", region="eu"))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["read_only"] is True
+
+
+@pytest.mark.parametrize("confirm", [{}, {"confirm_name": None}, {"confirm_name": "P"}])
+def test_turning_off_read_only_on_production_without_the_name_is_refused(
+    client: TestClient, tmp_path: Path, confirm: dict
+):
+    client.post("/api/clusters", json=plaintext_body(name="p", env="prd"))
+    yaml_before = (tmp_path / "cfg" / "clusters.yaml").read_text()
+
+    body = plaintext_body(name="p", env="prd", read_only=False, **confirm)
+    response = client.put("/api/clusters/p", json=body)
+
+    assert_error(response, 422, "confirmation_mismatch", "confirm_name")
+    assert (tmp_path / "cfg" / "clusters.yaml").read_text() == yaml_before
+
+
+def test_turning_off_read_only_on_production_with_the_name_works(client: TestClient):
+    client.post("/api/clusters", json=plaintext_body(name="p", env="prd"))
+
+    body = plaintext_body(name="p", env="prd", read_only=False, confirm_name="p")
+    response = client.put("/api/clusters/p", json=body)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["read_only"] is False
+    assert read_only_of(client, "p") is False
+
+
+def test_turning_off_read_only_on_another_env_needs_no_confirmation(client: TestClient):
+    client.post("/api/clusters", json=plaintext_body(read_only=True))
+
+    response = client.put("/api/clusters/dev", json=plaintext_body(read_only=False))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["read_only"] is False
+
+
+@pytest.mark.parametrize("env", ["prd", "dev"])
+def test_turning_on_read_only_never_needs_confirmation(client: TestClient, env: str):
+    client.post("/api/clusters", json=plaintext_body(env=env, read_only=False))
+
+    response = client.put("/api/clusters/dev", json=plaintext_body(env=env, read_only=True))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["read_only"] is True
+
+
+@pytest.mark.parametrize(("saved_env", "new_env"), [("prd", "dev"), ("dev", "prod")])
+def test_turning_off_read_only_while_changing_env_needs_the_name_if_either_env_is_production(
+    client: TestClient, saved_env: str, new_env: str
+):
+    client.post("/api/clusters", json=plaintext_body(env=saved_env, read_only=True))
+
+    refused = client.put("/api/clusters/dev", json=plaintext_body(env=new_env, read_only=False))
+    assert_error(refused, 422, "confirmation_mismatch", "confirm_name")
+    assert read_only_of(client, "dev") is True
+
+    body = plaintext_body(env=new_env, read_only=False, confirm_name="dev")
+    accepted = client.put("/api/clusters/dev", json=body)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["read_only"] is False
+
+
+def test_the_confirmation_is_checked_against_the_saved_name(client: TestClient):
+    client.post("/api/clusters", json=plaintext_body(name="p", env="prd"))
+
+    body = plaintext_body(name="other", env="prd", read_only=False, confirm_name="other")
+    response = client.put("/api/clusters/p", json=body)
+
+    assert_error(response, 422, "confirmation_mismatch", "confirm_name")
+    assert read_only_of(client, "p") is True
+
+
+def test_a_refused_confirmation_keeps_the_connection(
+    client: TestClient, registry: ConnectionRegistry
+):
+    client.post("/api/clusters", json=plaintext_body(name="p", env="prd"))
+    conn = registry.get("p")
+
+    response = client.put("/api/clusters/p", json=plaintext_body(name="p", read_only=False))
+
+    assert response.status_code == 422
+    assert registry.get("p") is conn
+
+
+def test_create_does_not_take_a_confirmation(client: TestClient):
+    response = client.post("/api/clusters", json=plaintext_body(confirm_name="dev"))
+    assert_error(response, 422, "validation_failed", "confirm_name")
+
+
 def test_update_disconnects_open_connection(
     client: TestClient, registry: ConnectionRegistry, fakes: Fakes
 ):

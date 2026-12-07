@@ -1,7 +1,13 @@
 import pytest
 from pydantic import SecretStr
 
-from kafka_web.config.models import ALLOWED_EXTRA_KEYS, ClusterBase, ClusterConfig, ClusterInput
+from kafka_web.config.models import (
+    ALLOWED_EXTRA_KEYS,
+    ClusterBase,
+    ClusterConfig,
+    ClusterInput,
+    ClusterUpdate,
+)
 from kafka_web.errors import AppError, ValidationFailed
 
 
@@ -278,6 +284,32 @@ def test_explicit_read_only_true_stays_on_other_envs():
 def test_read_only_default_applies_to_config_and_input():
     assert ClusterConfig(name="p", env="prod", bootstrap_servers="b:1").read_only is True
     assert ClusterInput(name="p", env="prod", bootstrap_servers="b:1").read_only is True
+
+
+def test_an_update_does_not_derive_read_only_from_env():
+    assert ClusterUpdate(name="p", env="prod", bootstrap_servers="b:1").read_only is None
+
+
+def test_resolving_an_update_keeps_its_secrets_and_drops_the_confirmation():
+    saved = ClusterConfig(name="p", env="prd", bootstrap_servers="b:1")
+    update = ClusterUpdate(
+        name="p",
+        env="prd",
+        bootstrap_servers="b:1",
+        security_protocol="SASL_PLAINTEXT",
+        sasl_mechanism="PLAIN",
+        sasl_username="svc",
+        sasl_password=SecretStr("pw-value"),
+        read_only=False,
+        confirm_name="p",
+    )
+
+    inp = update.resolve(saved)
+
+    assert type(inp) is ClusterInput
+    assert inp.read_only is False
+    assert inp.sasl_password is not None
+    assert inp.sasl_password.get_secret_value() == "pw-value"
 
 
 # Keys with a specific denylist message are rejected too (see the denylist tests); these have none.
