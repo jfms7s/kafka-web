@@ -426,6 +426,20 @@ def test_read_only_cluster_refuses_every_write(harness: Harness) -> None:
         assert response.status_code == 403
         assert response.json()["code"] == "read_only_cluster"
     assert harness.admin.alter_calls == [] and harness.admin.delete_calls == []
+    assert not harness.registry.is_connected("prd")  # the guard runs before connecting
+
+
+def test_refused_writes_answer_422_without_connecting(harness: Harness) -> None:
+    """Body and confirmation checks come before the connection (not an `AdminDep`)."""
+    responses = [
+        create(harness, start="sometime"),
+        harness.client.post(f"{GROUPS}/audit/reset/preview", json={"topic": "orders"}),
+        reset(harness, confirm="nope"),
+        harness.client.delete(f"{GROUPS}/audit", params={"confirm": "nope"}),
+    ]
+
+    assert [response.status_code for response in responses] == [422] * 4
+    assert not harness.registry.is_connected("dev")
 
 
 def test_read_only_cluster_still_reads(harness: Harness) -> None:

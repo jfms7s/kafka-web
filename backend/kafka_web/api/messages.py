@@ -33,6 +33,7 @@ def snapshot_messages(
     name: str, topic: str, params: Annotated[SnapshotParams, Query()], registry: RegistryDep
 ) -> MessageListView:
     # A per-request consumer from the saved config: the shared admin/producer are not involved.
+    # Resolved here, after `params` is validated: as a dependency its 404/409 would beat the 422.
     client_config = registry.client_config(name)
     return MessageListView(messages=consume_snapshot(client_config, topic, params))
 
