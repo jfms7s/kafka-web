@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../components/Toasts'
+import { clusterView, type Schema } from '../test/api'
 import { GroupDetail } from './GroupDetail'
 
 const detail = (state: string) => ({
@@ -30,7 +31,7 @@ const detail = (state: string) => ({
     { topic: 'payments', partition: 0, committed: 1, end: 9, lag: 8 },
     { topic: 'gone', partition: 0, committed: 5, end: null, lag: null },
   ],
-})
+}) satisfies Schema<'GroupDetailView'>
 
 type Handler = (request: Request) => Response | Promise<Response>
 let fetchMock: ReturnType<typeof vi.fn<(request: Request) => Promise<Response>>>
@@ -55,14 +56,14 @@ async function echoPreview(request: Request): Promise<Response> {
       target: p.offset ?? 42,
       clamped: false,
     })),
-  })
+  } satisfies Schema<'ResetPreviewView'>)
 }
 
 function setup({ readOnly = false, state = 'empty', reset, preview, remove }: Options = {}) {
   fetchMock = vi.fn(async (request: Request) => {
     const url = new URL(request.url)
     const path = url.pathname
-    if (path === '/api/clusters/dev') return Response.json({ name: 'dev', read_only: readOnly })
+    if (path === '/api/clusters/dev') return Response.json(clusterView({ read_only: readOnly }))
     if (path === '/api/clusters/dev/groups/billing' && request.method === 'GET') {
       return Response.json(detail(state))
     }
@@ -71,7 +72,7 @@ function setup({ readOnly = false, state = 'empty', reset, preview, remove }: Op
     }
     if (path.endsWith('/reset/preview')) return (preview ?? echoPreview)(request)
     if (path.endsWith('/reset')) {
-      return (await reset?.(request)) ?? Response.json({ offsets: [] })
+      return (await reset?.(request)) ?? Response.json({ offsets: [] } satisfies Schema<'OffsetListView'>)
     }
     if (request.method === 'DELETE') return (await remove?.(request)) ?? new Response(null, { status: 204 })
     return new Response('unexpected', { status: 500 })
@@ -299,7 +300,7 @@ describe('GroupDetail precise reset', () => {
       preview: () =>
         Response.json({
           targets: [{ topic: 'orders', partition: 0, current: 7, target: 10, clamped: true }],
-        }),
+        } satisfies Schema<'ResetPreviewView'>),
     })
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Topic' }), 'orders')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Strategy' }), 'to_offset')
@@ -351,7 +352,7 @@ describe('GroupDetail precise reset', () => {
     const user = setup({
       reset: () =>
         new Promise<Response>((resolve) => {
-          release = () => resolve(Response.json({ offsets: [] }))
+          release = () => resolve(Response.json({ offsets: [] } satisfies Schema<'OffsetListView'>))
         }),
     })
     await user.click(await screen.findByRole('button', { name: 'Reset offsets' }))

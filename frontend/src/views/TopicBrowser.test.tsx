@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../components/Toasts'
+import type { Schema } from '../test/api'
 import { TopicBrowser } from './TopicBrowser'
 
 const topics = [
@@ -11,11 +12,11 @@ const topics = [
   { name: 'orders', partitions: 3, replication_factor: 2, internal: false },
   { name: 'orders.v1_x-y', partitions: 6, replication_factor: 2, internal: false },
   { name: 'payments', partitions: 1, replication_factor: 1, internal: false },
-]
+] satisfies Schema<'TopicSummaryView'>[]
 
 let fetchMock: ReturnType<typeof vi.fn<(request: Request) => Promise<Response>>>
 function setup(respond?: () => Response) {
-  fetchMock = vi.fn(async () => respond?.() ?? Response.json({ topics }))
+  fetchMock = vi.fn(async () => respond?.() ?? Response.json({ topics } satisfies Schema<'TopicListView'>))
   vi.stubGlobal('fetch', fetchMock)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Schema } from '../test/api'
 import { ApiError, api, unwrap } from './client'
 
 const resolved = <T>(result: { data?: T; error?: unknown; response: Response }) =>
@@ -51,7 +52,7 @@ describe('unwrap', () => {
 
 describe('api', () => {
   it('calls same-origin /api paths through the current global fetch', async () => {
-    const fetchMock = vi.fn(async () => Response.json([]))
+    const fetchMock = vi.fn(async () => Response.json([] satisfies Schema<'ClusterView'>[]))
     vi.stubGlobal('fetch', fetchMock)
     const data = await unwrap(api.GET('/api/clusters'))
     expect(data).toEqual([])

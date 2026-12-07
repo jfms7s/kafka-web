@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
+import type { Schema } from '../test/api'
 import { mockVirtualLayout } from '../test/layout'
 import { LiveTab } from './LiveTab'
 
@@ -65,9 +66,9 @@ const config = {
     { id: 1, leader: 1, replicas: [1], isr: [1] },
   ],
   entries: [],
-}
+} satisfies Schema<'TopicConfigView'>
 
-const text = (data: string) => ({ encoding: 'utf-8', data, is_json: false, json_value: null })
+const text = (data: string) => ({ encoding: 'utf-8', data, is_json: false, json_value: null }) satisfies Schema<'Decoded'>
 const message = (offset: number, key = `key-${offset}`) => ({
   partition: 0,
   offset,
@@ -76,7 +77,7 @@ const message = (offset: number, key = `key-${offset}`) => ({
   key: text(key),
   value: text(`value-${offset}`),
   headers: [],
-})
+}) satisfies Schema<'MessageView'>
 
 const socket = () => {
   const last = MockWebSocket.instances.at(-1)

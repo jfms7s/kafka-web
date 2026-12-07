@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { clusterView, type Schema } from '../../test/api'
 import {
   useClusters,
   useConnect,
@@ -49,14 +50,14 @@ const SECRET_BODY = {
 
 describe('cluster queries', () => {
   it('useClusters fetches GET /api/clusters', async () => {
-    const { wrapper, lastRequest } = setup(() => Response.json([]))
+    const { wrapper, lastRequest } = setup(() => Response.json([] satisfies Schema<'ClusterView'>[]))
     const { result } = renderHook(() => useClusters(), { wrapper })
     await waitFor(() => expect(result.current.data).toEqual([]))
     expect(new URL(lastRequest().url).pathname).toBe('/api/clusters')
   })
 
   it('useStatus fetches GET /api/status', async () => {
-    const { wrapper, lastRequest } = setup(() => Response.json({ connections: [] }))
+    const { wrapper, lastRequest } = setup(() => Response.json({ connections: [] } satisfies Schema<'StatusView'>))
     const { result } = renderHook(() => useStatus(), { wrapper })
     await waitFor(() => expect(result.current.data).toEqual({ connections: [] }))
     expect(new URL(lastRequest().url).pathname).toBe('/api/status')
@@ -64,16 +65,18 @@ describe('cluster queries', () => {
 })
 
 const NO_CONTENT = () => new Response(null, { status: 204 })
-const OK = () => Response.json({})
+const CLUSTER = () => Response.json(clusterView())
+const CREATED = () => Response.json(clusterView(), { status: 201 })
+const TESTED = () => Response.json({ ok: true } satisfies Schema<'ConnectionTestResult'>)
 
 // Each case wraps a hook into a zero-argument trigger.
 const cases = [
-  ['create', () => { const m = useCreateCluster(); return () => m.mutateAsync(BODY) }, 'POST', '/api/clusters', () => Response.json({}, { status: 201 })],
-  ['update', () => { const m = useUpdateCluster('dev'); return () => m.mutateAsync(BODY) }, 'PUT', '/api/clusters/dev', OK],
+  ['create', () => { const m = useCreateCluster(); return () => m.mutateAsync(BODY) }, 'POST', '/api/clusters', CREATED],
+  ['update', () => { const m = useUpdateCluster('dev'); return () => m.mutateAsync(BODY) }, 'PUT', '/api/clusters/dev', CLUSTER],
   ['delete', () => { const m = useDeleteCluster(); return () => m.mutateAsync('dev') }, 'DELETE', '/api/clusters/dev', NO_CONTENT],
-  ['connect', () => { const m = useConnect(); return () => m.mutateAsync('dev') }, 'POST', '/api/clusters/dev/connect', OK],
+  ['connect', () => { const m = useConnect(); return () => m.mutateAsync('dev') }, 'POST', '/api/clusters/dev/connect', CLUSTER],
   ['disconnect', () => { const m = useDisconnect(); return () => m.mutateAsync('dev') }, 'POST', '/api/clusters/dev/disconnect', NO_CONTENT],
-  ['test', () => { const m = useTestCluster(); return () => m.mutateAsync({ input: BODY }) }, 'POST', '/api/clusters/test', () => Response.json({ ok: true })],
+  ['test', () => { const m = useTestCluster(); return () => m.mutateAsync({ input: BODY }) }, 'POST', '/api/clusters/test', TESTED],
 ] as const
 
 describe('cluster mutations', () => {
@@ -91,7 +94,7 @@ describe('cluster mutations', () => {
   })
 
   it('test changes no server state, so it invalidates nothing', async () => {
-    const { wrapper, invalidatedKeys } = setup(() => Response.json({ ok: true }))
+    const { wrapper, invalidatedKeys } = setup(TESTED)
     const { result } = renderHook(() => useTestCluster(), { wrapper })
     await act(async () => {
       await result.current.mutateAsync({ input: BODY })
@@ -100,9 +103,9 @@ describe('cluster mutations', () => {
   })
 
   it.each([
-    ['create', () => { const m = useCreateCluster(); return () => m.mutateAsync(SECRET_BODY) }, () => Response.json({}, { status: 201 })],
-    ['update', () => { const m = useUpdateCluster('dev'); return () => m.mutateAsync(SECRET_BODY) }, OK],
-    ['test', () => { const m = useTestCluster(); return () => m.mutateAsync({ input: SECRET_BODY }) }, () => Response.json({ ok: true })],
+    ['create', () => { const m = useCreateCluster(); return () => m.mutateAsync(SECRET_BODY) }, CREATED],
+    ['update', () => { const m = useUpdateCluster('dev'); return () => m.mutateAsync(SECRET_BODY) }, CLUSTER],
+    ['test', () => { const m = useTestCluster(); return () => m.mutateAsync({ input: SECRET_BODY }) }, TESTED],
   ] as const)('%s does not keep its secrets in the mutation cache', async (_name, useTrigger, respond) => {
     const { client, wrapper } = setup(respond)
     const { result, unmount } = renderHook(() => useTrigger(), { wrapper })
@@ -115,7 +118,7 @@ describe('cluster mutations', () => {
   })
 
   it('test sends ?existing=<name> in edit mode', async () => {
-    const { wrapper, lastRequest } = setup(() => Response.json({ ok: true }))
+    const { wrapper, lastRequest } = setup(TESTED)
     const { result } = renderHook(() => useTestCluster(), { wrapper })
     await act(async () => {
       await result.current.mutateAsync({ input: BODY, existing: 'dev' })

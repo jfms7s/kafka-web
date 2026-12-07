@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ClusterView, ConnectionView } from '../api/hooks/clusters'
+import type { Schema } from '../test/api'
 import { Layout } from './Layout'
 
 const cluster = (name: string, env: string, readOnly = false): ClusterView => ({
@@ -40,7 +41,7 @@ function setup(path: string) {
     'fetch',
     vi.fn(async (request: Request) => {
       const pathname = new URL(request.url).pathname
-      if (pathname === '/api/status') return Response.json({ connections: CONNECTIONS })
+      if (pathname === '/api/status') return Response.json({ connections: CONNECTIONS } satisfies Schema<'StatusView'>)
       const named = CLUSTERS.find((c) => pathname === `/api/clusters/${c.name}`)
       return named ? Response.json(named) : Response.json(CLUSTERS)
     }),
