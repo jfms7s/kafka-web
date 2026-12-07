@@ -17,6 +17,7 @@ from kafka_web.api.app import create_app
 from kafka_web.config.models import ClusterInput
 from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
+from kafka_web.errors import ValidationFailed
 from kafka_web.kafka.registry import ConnectionRegistry
 from kafka_web.services import stream as stream_service
 from kafka_web.services.stream import BoundedDropQueue
@@ -506,3 +507,29 @@ def test_frames_are_built_off_the_event_loop(
 
     assert on_loop
     assert not any(on_loop)
+
+
+def _assert_matches(model: Any, frame: dict[str, Any]) -> None:
+    """The frame validates against its schema model and carries no key the model lacks."""
+    model.model_validate(frame)
+    assert set(frame) <= set(model.model_fields), f"{model.__name__}: {set(frame)}"
+
+
+def test_the_frames_sent_match_their_schema_models() -> None:
+    """The frame models only describe the frames; this keeps them from drifting apart."""
+    queue: BoundedDropQueue[Any] = BoundedDropQueue(maxsize=1)
+    queue.put(FakeMessage(offset=0, value=b'{"n": 1}', headers=[("h", b"v")]))
+    queue.put(FakeMessage(offset=1, key=b"k", value=None))  # pushes out the first: a drop
+    dropped, messages = [json.loads(t) for t in stream_api.encode_batch(queue).frames]
+    _assert_matches(stream_api.DroppedFrame, dropped)
+    _assert_matches(stream_api.MessagesFrame, messages)
+    for model, frame in [
+        (
+            stream_api.ErrorFrame,
+            stream_api._error_end(ValidationFailed("bad", field="offset"), 1008).frame,
+        ),
+        (stream_api.ErrorFrame, stream_api._error_end(ValidationFailed("bad"), 1008).frame),
+        (stream_api.ClosedFrame, stream_api._CLUSTER_CHANGED.frame),
+    ]:
+        assert frame is not None
+        _assert_matches(model, json.loads(json.dumps(frame)))
