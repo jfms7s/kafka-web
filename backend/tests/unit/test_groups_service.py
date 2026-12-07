@@ -14,10 +14,10 @@ from kafka_web.errors import (
     ValidationFailed,
 )
 from kafka_web.services.groups import (
-    GroupDetailView,
+    GroupDetail,
     GroupSummary,
-    MemberView,
-    OffsetView,
+    Member,
+    Offset,
     ResetTarget,
     create_group,
     delete_group,
@@ -103,14 +103,14 @@ def test_describe_computes_lag_per_partition() -> None:
         latest={("orders", 0): 10, ("orders", 1): 4},
     )
 
-    assert describe_group(admin, "g") == GroupDetailView(
+    assert describe_group(admin, "g") == GroupDetail(
         group_id="g",
         state="stable",
         type="classic",
-        members=[MemberView("m1", "client-a", "/10.0.0.1", [("orders", 0), ("orders", 1)])],
+        members=[Member("m1", "client-a", "/10.0.0.1", [("orders", 0), ("orders", 1)])],
         offsets=[
-            OffsetView("orders", 0, committed=7, end=10, lag=3),
-            OffsetView("orders", 1, committed=4, end=4, lag=0),
+            Offset("orders", 0, committed=7, end=10, lag=3),
+            Offset("orders", 1, committed=4, end=4, lag=0),
         ],
     )
 
@@ -122,7 +122,7 @@ def test_describe_lag_is_floored_at_zero_when_committed_is_past_the_end() -> Non
         latest={("orders", 0): 10},
     )
 
-    assert describe_group(admin, "g").offsets == [OffsetView("orders", 0, 12, 10, 0)]
+    assert describe_group(admin, "g").offsets == [Offset("orders", 0, 12, 10, 0)]
 
 
 def test_describe_unknown_end_offset_leaves_lag_unknown() -> None:
@@ -135,8 +135,8 @@ def test_describe_unknown_end_offset_leaves_lag_unknown() -> None:
     admin.list_offsets_errors[("gone", 0)] = kafka_exc(KafkaError.UNKNOWN_TOPIC_OR_PART)
 
     assert describe_group(admin, "g").offsets == [
-        OffsetView("gone", 0, committed=5, end=None, lag=None),
-        OffsetView("orders", 0, committed=1, end=2, lag=1),
+        Offset("gone", 0, committed=5, end=None, lag=None),
+        Offset("orders", 0, committed=1, end=2, lag=1),
     ]
 
 
@@ -147,7 +147,7 @@ def test_describe_uncommitted_partition_has_no_committed_offset_or_lag() -> None
         latest={("orders", 0): 9},
     )
 
-    assert describe_group(admin, "g").offsets == [OffsetView("orders", 0, None, 9, None)]
+    assert describe_group(admin, "g").offsets == [Offset("orders", 0, None, 9, None)]
 
 
 def test_describe_empty_partition_has_end_zero_and_lag_zero() -> None:
@@ -157,7 +157,7 @@ def test_describe_empty_partition_has_end_zero_and_lag_zero() -> None:
         latest={("orders", 0): 0},
     )
 
-    assert describe_group(admin, "g").offsets == [OffsetView("orders", 0, 0, end=0, lag=0)]
+    assert describe_group(admin, "g").offsets == [Offset("orders", 0, 0, end=0, lag=0)]
 
 
 def test_describe_negative_end_offset_is_unknown() -> None:
@@ -166,7 +166,7 @@ def test_describe_negative_end_offset_is_unknown() -> None:
         committed={"g": {("orders", 0): 3}},  # no latest known → the broker answers -1
     )
 
-    assert describe_group(admin, "g").offsets == [OffsetView("orders", 0, 3, end=None, lag=None)]
+    assert describe_group(admin, "g").offsets == [Offset("orders", 0, 3, end=None, lag=None)]
 
 
 def test_describe_other_end_offset_failures_are_not_swallowed() -> None:
@@ -192,7 +192,7 @@ def test_describe_member_without_an_assignment_and_consumer_protocol_groups() ->
     detail = describe_group(admin, "g")
 
     assert detail.type == "consumer"
-    assert detail.members == [MemberView("m", "c", "h", [])]
+    assert detail.members == [Member("m", "c", "h", [])]
     assert detail.offsets == []
 
 
@@ -336,8 +336,8 @@ def test_reset_to_latest_alters_and_returns_new_offsets_with_lag() -> None:
 
     assert admin.alter_calls == [("g", [("orders", 0, 10), ("orders", 1, 6)])]
     assert result == [
-        OffsetView("orders", 0, committed=10, end=10, lag=0),
-        OffsetView("orders", 1, committed=6, end=6, lag=0),
+        Offset("orders", 0, committed=10, end=10, lag=0),
+        Offset("orders", 1, committed=6, end=6, lag=0),
     ]
 
 
@@ -442,8 +442,8 @@ def test_reset_reports_success_when_the_trailing_end_offset_read_fails() -> None
 
     assert admin.alter_calls == [("g", [("orders", 0, 10), ("orders", 1, 6)])]
     assert result == [
-        OffsetView("orders", 0, committed=10, end=None, lag=None),
-        OffsetView("orders", 1, committed=6, end=None, lag=None),
+        Offset("orders", 0, committed=10, end=None, lag=None),
+        Offset("orders", 1, committed=6, end=None, lag=None),
     ]
 
 
@@ -467,7 +467,7 @@ def test_to_offset_on_one_partition_commits_only_that_partition() -> None:
     result = reset_offsets(admin, "g", "orders", "to_offset", None, offsets={1: 45})
 
     assert admin.alter_calls == [("g", [("orders", 1, 45)])]
-    assert result == [OffsetView("orders", 1, committed=45, end=50, lag=5)]
+    assert result == [Offset("orders", 1, committed=45, end=50, lag=5)]
 
 
 def test_to_offset_outside_the_log_is_clamped_and_flagged() -> None:

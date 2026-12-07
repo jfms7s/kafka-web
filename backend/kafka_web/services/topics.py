@@ -5,10 +5,12 @@ from typing import Any
 
 from confluent_kafka.admin import (
     AdminClient,
-    ConfigEntry,
     ConfigResource,
     ConfigSource,
     ResourceType,
+)
+from confluent_kafka.admin import (
+    ConfigEntry as BrokerConfigEntry,
 )
 
 from kafka_web.kafka.errors import mapped_kafka_call
@@ -35,7 +37,7 @@ class PartitionDetail:
 
 
 @dataclass(frozen=True)
-class ConfigEntryView:
+class ConfigEntry:
     name: str
     value: str | None
     display_value: str | None
@@ -45,11 +47,11 @@ class ConfigEntryView:
 
 
 @dataclass(frozen=True)
-class TopicConfigView:
+class TopicConfig:
     name: str
     partitions: list[PartitionDetail]
     replication_factor: int
-    entries: list[ConfigEntryView]
+    entries: list[ConfigEntry]
 
 
 def _replication_factor(partitions: dict[int, Any]) -> int:
@@ -85,9 +87,9 @@ def _partition_details(partitions: dict[int, Any]) -> list[PartitionDetail]:
     ]
 
 
-def _entry_view(entry: ConfigEntry) -> ConfigEntryView:
+def _entry_view(entry: BrokerConfigEntry) -> ConfigEntry:
     value = None if entry.is_sensitive else entry.value
-    return ConfigEntryView(
+    return ConfigEntry(
         name=entry.name,
         value=value,
         display_value=humanize_config_value(entry.name, value),
@@ -97,21 +99,19 @@ def _entry_view(entry: ConfigEntry) -> ConfigEntryView:
     )
 
 
-def _config_entries(admin: AdminClient, topic: str, timeout: float) -> list[ConfigEntryView]:
+def _config_entries(admin: AdminClient, topic: str, timeout: float) -> list[ConfigEntry]:
     resource = ConfigResource(ResourceType.TOPIC, topic)
 
-    def fetch() -> dict[str, ConfigEntry]:
+    def fetch() -> dict[str, BrokerConfigEntry]:
         return admin.describe_configs([resource])[resource].result(timeout=timeout)
 
     entries = [_entry_view(entry) for entry in mapped_kafka_call(fetch).values()]
     return sorted(entries, key=lambda e: (e.is_default, e.name))
 
 
-def describe_topic(
-    admin: AdminClient, topic: str, timeout: float = ADMIN_CALL_S
-) -> TopicConfigView:
+def describe_topic(admin: AdminClient, topic: str, timeout: float = ADMIN_CALL_S) -> TopicConfig:
     found = find_topic_with_partitions(admin, topic, timeout)
-    return TopicConfigView(
+    return TopicConfig(
         name=topic,
         partitions=_partition_details(found.partitions),
         replication_factor=_replication_factor(found.partitions),

@@ -7,7 +7,7 @@ from confluent_kafka.admin import ConfigResource, ResourceType
 from kafka_web.errors import BrokerError, KafkaTimeout, NotFound
 from kafka_web.services import topics
 from kafka_web.services.topics import (
-    ConfigEntryView,
+    ConfigEntry,
     PartitionDetail,
     TopicSummary,
     describe_topic,
@@ -126,7 +126,7 @@ def test_describe_topic_entries_non_default_first_then_by_name() -> None:
         "cleanup.policy",
         "segment.bytes",
     ]
-    assert entries[1] == ConfigEntryView(
+    assert entries[1] == ConfigEntry(
         name="retention.ms",
         value="3600000",
         display_value="1h",
