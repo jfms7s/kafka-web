@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
+from starlette.routing import get_route_path
 from starlette.staticfiles import PathLike
 from starlette.types import Scope
 
@@ -84,7 +85,10 @@ class SpaStaticFiles(StaticFiles):
         try:
             return await super().get_response(path, scope)
         except StarletteHTTPException as exc:
-            first_segment = path.split("/", 1)[0].lower()
+            # From the request's own path, not `path`: StaticFiles has already collapsed `..` in
+            # that one, and a group ID like `../../jobs` (sent as `..%2F..%2Fjobs`) would then
+            # look like it is under `jobs`. Only used to choose to serve index.html, never a file.
+            first_segment = get_route_path(scope).lstrip("/").split("/", 1)[0].lower()
             if exc.status_code != 404 or first_segment not in self._CLIENT_ROUTE_PREFIXES:
                 raise
             return await super().get_response("index.html", scope)

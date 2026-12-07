@@ -132,3 +132,38 @@ def test_app_shell_revalidation_keeps_no_cache(client: TestClient) -> None:
     response = client.get("/c/x/topics", headers={"if-none-match": etag})
     assert response.status_code == 304
     assert response.headers["cache-control"] == "no-cache"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/c/dev/groups/..%2F..%2F..%2Fjobs",  # group `../../../jobs` as `groupsPath` encodes it
+        "/c/dev/groups/..%2Fx",
+        "/clusters/..%2F..%2Fjobs",
+    ],
+)
+def test_deep_link_whose_id_collapses_out_of_the_prefix_still_falls_back(
+    client: TestClient, path: str
+) -> None:
+    """Kafka group IDs are free text, so the encoded id can collapse to another first segment."""
+    response = client.get(path)
+    assert response.status_code == 200
+    assert response.text == INDEX
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/c%2F..%2Fapi%2Fx",
+        "/clusters/../../etc/passwd",
+        "/c/../../etc/passwd",
+        "/c/x/../../../../etc/passwd",
+        "/c/%2e%2e/%2e%2e/etc/passwd",
+        "/c/..%2F..%2F..%2F..%2Fetc%2Fpasswd",
+        "/..%2F..%2Fetc%2Fpasswd",
+    ],
+)
+def test_traversal_probes_never_serve_a_file(client: TestClient, path: str) -> None:
+    response = client.get(path)
+    assert "root:" not in response.text
+    assert response.text == INDEX or response.status_code == 404
