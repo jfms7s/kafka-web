@@ -214,6 +214,36 @@ describe('MessagesTab form', () => {
     expect(screen.getByRole('button', { name: 'Fetch' })).toBeDisabled()
   })
 
+  it('offers latest, earliest, offset and timestamp as start modes', () => {
+    setup()
+
+    const options = within(screen.getByLabelText('Start')).getAllByRole('option')
+    expect(options.map((o) => [o.getAttribute('value'), o.textContent])).toEqual([
+      ['latest', 'latest'],
+      ['earliest', 'earliest'],
+      ['offset', 'offset'],
+      ['timestamp', 'timestamp'],
+    ])
+  })
+
+  it('says what is missing before the form can be fetched', async () => {
+    const user = setup()
+    await screen.findByRole('option', { name: '1' })
+    expect(screen.queryByText(/^start=/)).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText('Start'), 'offset')
+    expect(screen.getByText('start=offset needs a partition.')).toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Partition'), '0')
+    expect(screen.getByText('start=offset needs an offset.')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Offset'), '3')
+    expect(screen.queryByText(/^start=/)).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText('Start'), 'timestamp')
+    expect(screen.getByText('start=timestamp needs a date and time.')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Timestamp'), '2024-05-01T10:30')
+    expect(screen.queryByText(/^start=/)).not.toBeInTheDocument()
+  })
+
   it('shows the API error and keeps the form usable', async () => {
     const user = setup(() =>
       Response.json({ code: 'topic_not_found', message: 'Topic gone' }, { status: 404 }),

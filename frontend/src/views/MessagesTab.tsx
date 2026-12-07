@@ -4,17 +4,17 @@ import { useSnapshot } from '../api/hooks/messages'
 import type { MessageView, SnapshotQuery } from '../api/hooks/messages'
 import { useTopicConfig } from '../api/hooks/topics'
 import { decodedText } from '../components/decoded'
+import { Field } from '../components/Field'
 import { MessageTable } from '../components/MessageTable'
+import { StartPositionFields } from '../components/StartPositionFields'
+import { missingStartInput, startParams } from '../lib/startPosition'
+import type { StartForm } from '../lib/startPosition'
 
 type StartMode = NonNullable<SnapshotQuery['start']>
 
-interface Form {
+interface Form extends StartForm<StartMode> {
   count: string
   timeout: string
-  start: StartMode
-  offset: string
-  timestamp: string // datetime-local value
-  partition: string // '' = all partitions
 }
 
 const INITIAL: Form = {
@@ -26,49 +26,30 @@ const INITIAL: Form = {
   partition: '',
 }
 
+const START_MODES: Record<StartMode, string> = {
+  latest: 'latest',
+  earliest: 'earliest',
+  offset: 'offset',
+  timestamp: 'timestamp',
+}
+
 const INPUT = 'rounded border border-slate-300 px-2 py-1.5 text-sm'
 const BUTTON =
   'rounded border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:opacity-40'
 
-const isInteger = (text: string) => /^-?\d+$/.test(text.trim())
-const epochMs = (local: string) => new Date(local).getTime()
-
-/** The first thing missing before this form can be fetched, or null when it is complete. */
-function missingInput(form: Form): string | null {
-  if (form.start === 'offset') {
-    if (form.partition === '') return 'start=offset needs a partition.'
-    if (!isInteger(form.offset)) return 'start=offset needs an offset.'
-  }
-  if (form.start === 'timestamp' && Number.isNaN(epochMs(form.timestamp))) {
-    return 'start=timestamp needs a date and time.'
-  }
-  return null
-}
-
-/** Only the parameters that apply to the chosen start mode: stale inputs never leak through. */
+/** The snapshot query: start, count and timeout, then the rest of the start position. */
 function toQuery(form: Form): SnapshotQuery {
-  const query: SnapshotQuery = { start: form.start }
+  const { start, ...position } = startParams(form)
+  const query: SnapshotQuery = { start }
   if (form.count !== '') query.count = Number(form.count)
   if (form.timeout !== '') query.timeout = Number(form.timeout)
-  if (form.start === 'offset') query.offset = Number(form.offset)
-  if (form.start === 'timestamp') query.timestamp = epochMs(form.timestamp)
-  if (form.partition !== '') query.partition = Number(form.partition)
-  return query
+  return { ...query, ...position }
 }
 
 function matches(message: MessageView, needle: string): boolean {
   return (
     decodedText(message.key).toLowerCase().includes(needle) ||
     decodedText(message.value).toLowerCase().includes(needle)
-  )
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1 text-sm text-slate-600">
-      {label}
-      {children}
-    </label>
   )
 }
 
@@ -89,7 +70,7 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
     [loaded, needle],
   )
 
-  const missing = missingInput(form)
+  const missing = missingStartInput(form)
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (missing === null) snapshot.mutate(toQuery(form))
@@ -139,53 +120,12 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
             className={`${INPUT} w-24`}
           />
         </Field>
-        <Field label="Start">
-          <select
-            value={form.start}
-            onChange={(e) => set('start', e.target.value as StartMode)}
-            className={INPUT}
-          >
-            <option value="latest">latest</option>
-            <option value="earliest">earliest</option>
-            <option value="offset">offset</option>
-            <option value="timestamp">timestamp</option>
-          </select>
-        </Field>
-        {form.start === 'offset' && (
-          <Field label="Offset">
-            <input
-              type="number"
-              min={0}
-              value={form.offset}
-              onChange={(e) => set('offset', e.target.value)}
-              className={`${INPUT} w-32`}
-            />
-          </Field>
-        )}
-        {form.start === 'timestamp' && (
-          <Field label="Timestamp">
-            <input
-              type="datetime-local"
-              value={form.timestamp}
-              onChange={(e) => set('timestamp', e.target.value)}
-              className={INPUT}
-            />
-          </Field>
-        )}
-        <Field label="Partition">
-          <select
-            value={form.partition}
-            onChange={(e) => set('partition', e.target.value)}
-            className={INPUT}
-          >
-            <option value="">All partitions</option>
-            {partitions?.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.id}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <StartPositionFields
+          form={form}
+          onChange={(change) => setForm((current) => ({ ...current, ...change }))}
+          modes={START_MODES}
+          partitions={partitions}
+        />
         <button
           type="submit"
           disabled={missing !== null || snapshot.isPending}

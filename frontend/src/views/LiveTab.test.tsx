@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { mockVirtualLayout } from '../test/layout'
@@ -187,6 +187,79 @@ describe('LiveTab', () => {
     const query = new URL(socket().url).searchParams
     expect(query.get('start')).toBe('timestamp')
     expect(query.get('timestamp')).toBe(String(Date.UTC(2023, 10, 14, 22, 13)))
+  })
+
+  it('offers latest (new messages only), offset and timestamp as start modes', () => {
+    setup()
+
+    const options = within(screen.getByLabelText('Start')).getAllByRole('option')
+    expect(options.map((o) => [o.getAttribute('value'), o.textContent])).toEqual([
+      ['latest', 'latest (new messages only)'],
+      ['offset', 'offset'],
+      ['timestamp', 'timestamp'],
+    ])
+  })
+
+  it('says what is missing before a stream can start', async () => {
+    const { user } = setup()
+    await screen.findByRole('option', { name: '1' })
+    expect(screen.queryByText(/^start=/)).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText('Start'), 'offset')
+    expect(screen.getByText('start=offset needs a partition.')).toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Partition'), '0')
+    expect(screen.getByText('start=offset needs an offset.')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Offset'), '3')
+    expect(screen.queryByText(/^start=/)).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText('Start'), 'timestamp')
+    expect(screen.getByText('start=timestamp needs a date and time.')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Timestamp'), '2023-11-15T03:43')
+    expect(screen.queryByText(/^start=/)).not.toBeInTheDocument()
+  })
+
+  it('does not leak an offset typed earlier into a later start mode', async () => {
+    const { user } = setup()
+    await screen.findByRole('option', { name: '1' })
+    await user.selectOptions(screen.getByLabelText('Start'), 'offset')
+    await user.selectOptions(screen.getByLabelText('Partition'), '0')
+    await user.type(screen.getByLabelText('Offset'), '7')
+
+    await user.selectOptions(screen.getByLabelText('Start'), 'latest')
+    await user.click(startButton())
+
+    const query = new URL(socket().url).searchParams
+    expect(Object.fromEntries(query)).toEqual({ start: 'latest', partition: '0' })
+  })
+
+  it('locks the start-position inputs while the stream runs', async () => {
+    const { user } = setup()
+    await screen.findByRole('option', { name: '1' })
+    await user.selectOptions(screen.getByLabelText('Start'), 'offset')
+    await user.selectOptions(screen.getByLabelText('Partition'), '1')
+    await user.type(screen.getByLabelText('Offset'), '12')
+    expect(screen.getByLabelText('Start')).toBeEnabled()
+
+    await user.click(startButton())
+
+    expect(screen.getByLabelText('Start')).toBeDisabled()
+    expect(screen.getByLabelText('Offset')).toBeDisabled()
+    expect(screen.getByLabelText('Partition')).toBeDisabled()
+    socket().open()
+    await user.click(stopButton())
+    expect(screen.getByLabelText('Start')).toBeEnabled()
+    expect(screen.getByLabelText('Offset')).toBeEnabled()
+    expect(screen.getByLabelText('Partition')).toBeEnabled()
+  })
+
+  it('locks the timestamp input while the stream runs', async () => {
+    const { user } = setup()
+    await user.selectOptions(screen.getByLabelText('Start'), 'timestamp')
+    await user.type(screen.getByLabelText('Timestamp'), '2023-11-15T03:43')
+
+    await user.click(startButton())
+
+    expect(screen.getByLabelText('Timestamp')).toBeDisabled()
   })
 
   it('renders streamed messages in arrival order', async () => {

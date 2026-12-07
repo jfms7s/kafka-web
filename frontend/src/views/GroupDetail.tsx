@@ -19,6 +19,7 @@ import type {
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { GroupStateBadge } from '../components/GroupStateBadge'
 import { useToast } from '../components/Toasts'
+import { epochMs } from '../lib/startPosition'
 
 const BUTTON =
   'rounded border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40'
@@ -304,7 +305,7 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
     if (chosen.length === 0) return 'Choose at least one partition'
     const spec: ResetSpec = { topic, strategy }
     if (strategy === 'timestamp') {
-      const millis = new Date(timestamp).getTime()
+      const millis = epochMs(timestamp)
       if (Number.isNaN(millis)) return 'Timestamp is required'
       spec.timestamp = millis
     }
