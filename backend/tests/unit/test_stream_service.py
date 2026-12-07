@@ -471,6 +471,20 @@ def test_client_error_reported_during_setup_does_not_end_a_stream_whose_setup_su
     assert worker.error is None
 
 
+def test_a_consumer_error_returned_by_the_pre_assign_poll_ends_the_stream() -> None:
+    """The poll that serves stale setup errors does not swallow a consumer-level error message."""
+    error = FakeMessage(error=KafkaError(KafkaError.GROUP_AUTHORIZATION_FAILED))
+    consumers = LiveConsumers(unassigned_poll_message=error)
+    worker, _, _ = start_worker(consumers)
+    worker.join(timeout=2)
+
+    assert not worker.is_alive()
+    assert worker.error is not None
+    assert worker.error.code == "authorization_failed"
+    assert consumers.created[0].assigned is None
+    assert consumers.created[0].closed
+
+
 def test_confirming_a_client_error_after_a_stop_does_not_probe() -> None:
     consumer = LiveFakeConsumer(CONF)
     stop = threading.Event()

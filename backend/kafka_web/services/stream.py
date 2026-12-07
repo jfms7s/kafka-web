@@ -241,10 +241,15 @@ class StreamWorker(threading.Thread):
         # librdkafka only calls `error_cb` while serving `poll`, never inside the setup calls
         # above, so an error from a hiccup during setup is still queued. Serve it now and drop
         # it: setup reached the brokers, so it is stale (a real failure reports again during
-        # the real polls). Nothing is assigned yet, so this poll cannot return a message and
-        # its result is ignored. Errors queued during `assign()` itself are not covered: they
-        # surface on the first real poll and go through `_confirm_client_error` like any other.
-        call_with_timeout(lambda: consumer.poll(0))
+        # the real polls). Nothing is assigned yet, so this poll cannot return a message, but
+        # librdkafka can return a consumer-level error message (for example a group
+        # authorization failure) that it may not repeat: that one ends the stream, as in
+        # `_poll`. Errors queued during or after `assign()` are not covered: they surface on
+        # the first real poll and go through `_confirm_client_error` like any other.
+        msg = call_with_timeout(lambda: consumer.poll(0))
+        err = msg.error() if msg is not None else None
+        if err is not None and err.code() != KafkaError._PARTITION_EOF:
+            raise map_kafka_exception(err)
         self._client_error = None
         call_with_timeout(lambda: consumer.assign(tps))
         return True

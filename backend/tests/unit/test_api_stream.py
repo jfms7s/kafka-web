@@ -208,6 +208,9 @@ def test_client_leaving_during_a_hanging_setup_stops_the_worker_promptly(
 def test_join_timeout_covers_the_worst_case_stop() -> None:
     """The probe cannot be interrupted, so the join must outlast a poll plus a probe."""
     assert stream_api.JOIN_TIMEOUT_S > stream_service.WORST_CASE_STOP_S
+    assert stream_service.WORST_CASE_STOP_S >= (
+        stream_service.POLL_INTERVAL_S + stream_service.PROBE_TIMEOUT_S
+    )
 
 
 @pytest.mark.parametrize(

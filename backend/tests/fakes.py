@@ -303,11 +303,15 @@ class LiveFakeConsumer(FakeConsumer):
         hanging_metadata_calls: int = 0,
         failing_metadata_calls: int = 0,
         setup_errors: list[Any] | None = None,
+        unassigned_poll_message: Any = None,
         **kwargs: Any,
     ):
         super().__init__(conf, clock=FakeClock(), **kwargs)
         self._pending_errors: list[Any] = []
         self._setup_errors = list(setup_errors or [])  # queued by the first metadata call
+        # Returned once by a poll before `assign`: librdkafka can hand back a consumer-level
+        # error message (no partition) even when nothing is assigned.
+        self._unassigned_poll_message = unassigned_poll_message
         # A paused broker: these many metadata calls block for their whole timeout, then time out.
         self.hanging_metadata_calls = hanging_metadata_calls
         # An unreachable one: these many metadata calls fail at once.
@@ -353,8 +357,9 @@ class LiveFakeConsumer(FakeConsumer):
         self.poll_timeouts.append(timeout)
         while self._pending_errors:
             self.conf["error_cb"](self._pending_errors.pop(0))
-        if self.assigned is None:
-            return None  # nothing assigned: no message can arrive yet
+        if self.assigned is None:  # nothing assigned: no message can arrive yet
+            msg, self._unassigned_poll_message = self._unassigned_poll_message, None
+            return msg
         try:
             item = self._inbox.get(timeout=timeout)
         except queue.Empty:
