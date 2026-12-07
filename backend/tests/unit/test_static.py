@@ -70,7 +70,9 @@ def test_api_routes_are_not_shadowed(client: TestClient) -> None:
 
 
 def test_security_middleware_still_covers_static(client: TestClient) -> None:
-    assert client.get("/", headers={"host": "evil.example"}).status_code == 400
+    refused = client.get("/", headers={"host": "evil.example"})
+    assert refused.status_code == 400
+    assert refused.json()["code"] == "invalid_host"
     forbidden = client.post("/c/x", headers={"origin": "https://evil.example"})
     assert forbidden.status_code == 403
     assert forbidden.json()["code"] == "forbidden_origin"

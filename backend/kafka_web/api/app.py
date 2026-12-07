@@ -13,12 +13,11 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 from starlette.types import Scope
 
 from kafka_web.api import clusters, groups, messages, stream, topics
-from kafka_web.api.security import LOCAL_HOSTS, LocalOriginMiddleware, NoFramingMiddleware
+from kafka_web.api.security import LocalHostMiddleware, LocalOriginMiddleware, NoFramingMiddleware
 from kafka_web.config.paths import config_dir
 from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
@@ -113,7 +112,7 @@ def create_app(
     # Outermost first: a foreign Host is refused before the Origin check or any route runs.
     # NoFramingMiddleware is added last, so it is outermost: their 400 and 403 forbid framing too.
     app.add_middleware(LocalOriginMiddleware)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(LOCAL_HOSTS))
+    app.add_middleware(LocalHostMiddleware)
     app.add_middleware(NoFramingMiddleware)
 
     app.add_exception_handler(AppError, _app_error)

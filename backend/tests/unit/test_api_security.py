@@ -110,6 +110,29 @@ def test_foreign_host_header_is_rejected(app, host: str, fakes: Fakes, store: Cl
     assert store.list() == []
 
 
+@pytest.mark.parametrize(
+    "host",
+    [
+        "evil.example",
+        "evil.example:8000",
+        "attacker.localhost",
+        "localhost.evil.example",
+        "127.0.0.1.evil.example:8000",
+        "LOCALHOST",  # the allow-list is compared exactly, as Starlette always has
+        "[::1]:8000",
+        "127.0.0.2",
+        "localhost:notaport",
+        "",
+    ],
+)
+def test_foreign_host_gets_a_json_400(app, host: str):
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        response = client.get("/api/clusters", headers={"host": host})
+    assert response.status_code == 400
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {"code": "invalid_host", "message": "Host header not allowed"}
+
+
 @pytest.mark.parametrize("method", ["post", "put", "delete", "patch"])
 def test_unsafe_request_from_foreign_origin_is_403(app, method: str, store: ClusterStore):
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
