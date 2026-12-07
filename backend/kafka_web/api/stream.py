@@ -130,6 +130,7 @@ async def stream(
         BoundedDropQueue(),
         threading.Event(),
         consumer_factory=ws.app.state.consumer_factory,
+        poll_interval=ws.app.state.stream_poll_interval,
     )
     end = await _run(ws, registry, name, worker)
     await _finish(ws, end)

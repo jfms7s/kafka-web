@@ -3,9 +3,12 @@ from typing import Annotated
 
 import pytest
 from fastapi import Depends
+from fastapi.dependencies.models import Dependant
+from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
+from starlette.routing import Mount
 
-from kafka_web.api.app import create_app
+from kafka_web.api.app import SpaStaticFiles, create_app
 from kafka_web.api.deps import require_confirm, writable_cluster
 from kafka_web.config.models import ClusterConfig, ClusterInput
 from kafka_web.config.secrets import SecretStore
@@ -13,6 +16,27 @@ from kafka_web.config.store import ClusterStore
 from kafka_web.errors import Forbidden, ValidationFailed
 from kafka_web.kafka.registry import ConnectionRegistry
 from tests.conftest import MemoryKeyring
+
+UNSAFE_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
+# Unsafe, but they change kafka-web's own cluster list or connections, never Kafka: they must
+# keep working on read-only clusters.
+CLUSTER_MANAGEMENT_ROUTES = {
+    ("POST", "/api/clusters"),
+    ("POST", "/api/clusters/test"),
+    ("PUT", "/api/clusters/{name}"),
+    ("DELETE", "/api/clusters/{name}"),
+    ("POST", "/api/clusters/{name}/connect"),
+    ("POST", "/api/clusters/{name}/disconnect"),
+}
+# The routes guarded today, so the walk below can't pass by finding nothing.
+KNOWN_GUARDED_ROUTES = {
+    ("POST", "/api/clusters/{name}/groups"),
+    ("POST", "/api/clusters/{name}/groups/{group}/reset/preview"),
+    ("POST", "/api/clusters/{name}/groups/{group}/reset"),
+    ("DELETE", "/api/clusters/{name}/groups/{group}"),
+    ("POST", "/api/clusters/{name}/topics/{topic}/messages"),
+    ("POST", "/api/clusters/{name}/topics/{topic}/messages/bulk"),
+}
 
 
 @pytest.fixture
@@ -54,6 +78,30 @@ def test_writable_cluster_over_http(client: TestClient):
     assert response.json()["code"] == "read_only_cluster"
     assert client.post("/api/clusters/dev/write-probe").json() == {"cluster": "dev"}
     assert client.post("/api/clusters/nope/write-probe").json()["code"] == "cluster_not_found"
+
+
+def _depends_on(dependant: Dependant, call: object) -> bool:
+    return any(dep.call is call or _depends_on(dep, call) for dep in dependant.dependencies)
+
+
+def test_every_kafka_write_route_requires_writable_cluster(store: ClusterStore):
+    """The guard is opt-in per route: a new unsafe route must declare it or be allowlisted."""
+    app = create_app(store=store, registry=ConnectionRegistry(store))
+    # `app.routes` holds included routers unexpanded; their contexts carry the full path and the
+    # effective dependencies (the route's own plus any given to `include_router`).
+    unsafe = {
+        (method, route.path): route.dependant
+        for route in iter_route_contexts(app.routes)
+        if isinstance(route.original_route, APIRoute)
+        for method in route.methods & UNSAFE_METHODS
+    }
+    # The walk does not look inside mounted apps; only the static SPA mount may exist.
+    mounts = [route for route in app.routes if isinstance(route, Mount)]
+    assert all(isinstance(mount.app, SpaStaticFiles) for mount in mounts), "unchecked mount"
+    assert unsafe.keys() >= CLUSTER_MANAGEMENT_ROUTES, "stale allowlist entry"
+    guarded = {key for key, dep in unsafe.items() if _depends_on(dep, writable_cluster)}
+    assert unsafe.keys() - guarded - CLUSTER_MANAGEMENT_ROUTES == set(), "unguarded write route"
+    assert guarded >= KNOWN_GUARDED_ROUTES
 
 
 def test_require_confirm_matches():
