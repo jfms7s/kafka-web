@@ -147,9 +147,16 @@ function FormBody({ saved }: { saved?: ClusterView }) {
   const [errors, setErrors] = useState<FieldErrors>({})
   const [testResult, setTestResult] = useState<TestResult | null>(null)
 
-  // Any edit invalidates a previous test: its verdict was about the values as they were then.
-  const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
+  // Any edit invalidates a previous or pending test: its verdict was about the values as they were
+  // then. `formVersion` counts edits so a test that resolves after one can tell.
+  const formVersion = useRef(0)
+  function edited() {
+    formVersion.current++
     setTestResult(null)
+  }
+
+  const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
+    edited()
     setForm((current) => ({ ...current, [key]: value }))
   }
 
@@ -160,7 +167,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
   const hasSavedTruststore = editing && (saved.truststore?.length ?? 0) > 0
 
   function changeEnv(env: string) {
-    setTestResult(null)
+    edited()
     setForm((current) => ({
       ...current,
       env,
@@ -172,7 +179,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
   const latestRead = useRef(0)
 
   async function chooseFile(chosen: File | undefined) {
-    setTestResult(null)
+    edited()
     const read = ++latestRead.current
     if (!chosen) {
       setFile(null)
@@ -239,10 +246,13 @@ function FormBody({ saved }: { saved?: ClusterView }) {
     const input = build()
     if (!input) return
     setTestResult(null)
+    const version = formVersion.current
     try {
       await testConnection.mutateAsync({ input, existing: saved?.name })
-      setTestResult({ ok: true })
+      if (version === formVersion.current) setTestResult({ ok: true })
     } catch (error) {
+      // A verdict on values the user has since edited would mislead, so it is dropped.
+      if (version !== formVersion.current) return
       // The status line below reports every failure, so nothing is toasted; a known field also
       // gets the error under its input.
       applyFieldError(error, shownFields, setErrors, () => {})

@@ -490,6 +490,21 @@ describe('ClusterForm test connection', () => {
     expect(screen.queryByText('Connection OK')).not.toBeInTheDocument()
   })
 
+  it('does not show "Connection OK" for a test that resolves after the form was edited', async () => {
+    let respond!: (response: Response) => void
+    mockFetch(() => new Promise<Response>((resolve) => (respond = resolve)))
+    const user = renderForm()
+    await fillBasics(user)
+    await user.click(screen.getByRole('button', { name: 'Test connection' }))
+    await waitFor(() => expect(callsTo('POST', '/api/clusters/test')).toHaveLength(1))
+
+    await user.type(screen.getByLabelText('Bootstrap servers'), '2')
+    await act(async () => respond(Response.json({ ok: true } satisfies Schema<'ConnectionTestResult'>)))
+
+    await waitFor(() => expect(screen.queryByText('Testing…')).not.toBeInTheDocument())
+    expect(screen.queryByText('Connection OK')).not.toBeInTheDocument()
+  })
+
   it('clears a stale "Connection OK" once a truststore file is chosen', async () => {
     mockFetch(() => Response.json({ ok: true } satisfies Schema<'ConnectionTestResult'>))
     const user = renderForm()
