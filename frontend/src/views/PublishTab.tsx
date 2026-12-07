@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { applyFieldError } from '../api/fieldErrors'
 import type { FieldErrors } from '../api/fieldErrors'
-import { useCluster } from '../api/hooks/clusters'
 import { MAX_UPLOAD_BYTES, usePublishBulk, usePublishMessage } from '../api/hooks/publish'
 import type { BatchResult } from '../api/hooks/publish'
+import { useWriteGuard } from '../api/hooks/writeGuard'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Field } from '../components/Field'
 import { useToast } from '../components/Toasts'
+import { WriteGuarded } from '../components/WriteGuarded'
 import { BUTTON, INPUT, TABLE, TH } from '../components/styles'
 
 const MAX_FAILURES_SHOWN = 200
@@ -28,23 +29,17 @@ function readHead(file: File): Promise<string> {
 }
 
 export function PublishTab({ cluster, topic }: { cluster: string; topic: string }) {
-  const { data, error, isPending } = useCluster(cluster)
-
-  if (isPending) return <p className="text-slate-500">Loading…</p>
-  if (error) return <p className="text-red-700">Could not load the cluster: {error.message}</p>
-  if (data.read_only) {
-    return (
-      <p className="rounded border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-        Cluster <span className="font-mono">{cluster}</span> is read-only, so messages cannot be
-        published to it. Clear its read-only setting in the cluster configuration to publish.
-      </p>
-    )
-  }
+  const guard = useWriteGuard(
+    cluster,
+    `Cluster ${cluster} is read-only, so messages cannot be published to it. Clear its read-only setting in the cluster configuration to publish.`,
+  )
   return (
-    <div className="space-y-10">
-      <SinglePublish cluster={cluster} topic={topic} />
-      <BulkUpload cluster={cluster} topic={topic} />
-    </div>
+    <WriteGuarded guard={guard}>
+      <div className="space-y-10">
+        <SinglePublish cluster={cluster} topic={topic} />
+        <BulkUpload cluster={cluster} topic={topic} />
+      </div>
+    </WriteGuarded>
   )
 }
 

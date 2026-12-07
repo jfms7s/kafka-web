@@ -3,7 +3,6 @@ import type { FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { applyFieldError } from '../api/fieldErrors'
 import type { FieldErrors } from '../api/fieldErrors'
-import { useCluster } from '../api/hooks/clusters'
 import {
   groupsPath,
   useDeleteGroup,
@@ -18,6 +17,8 @@ import type {
   ResetStrategy,
   ResetTarget,
 } from '../api/hooks/groups'
+import { useWriteGuard } from '../api/hooks/writeGuard'
+import type { WriteGuard } from '../api/hooks/writeGuard'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Field } from '../components/Field'
 import { GroupStateBadge } from '../components/GroupStateBadge'
@@ -30,7 +31,10 @@ const UNKNOWN = '—'
 export function GroupDetail() {
   const { cluster = '', group = '' } = useParams()
   const { data, error, isPending, isFetching, refetch } = useGroup(cluster, group)
-  const { data: clusterInfo } = useCluster(cluster)
+  const guard = useWriteGuard(
+    cluster,
+    'This cluster is read-only, so group offsets and groups cannot be changed.',
+  )
 
   return (
     <div>
@@ -68,7 +72,7 @@ export function GroupDetail() {
             cluster={cluster}
             group={group}
             detail={data}
-            readOnly={clusterInfo?.read_only ?? true}
+            guard={guard}
           />
         </div>
       )}
@@ -163,24 +167,24 @@ interface ActionsProps {
   cluster: string
   group: string
   detail: GroupDetailView
-  readOnly: boolean
+  guard: WriteGuard
 }
 
 /** Why the write actions are unavailable, or null when they are. */
-function blockedReason(readOnly: boolean, state: string): string | null {
-  if (readOnly) return 'This cluster is read-only, so group offsets and groups cannot be changed.'
+function blockedReason(guard: WriteGuard, state: string): string | null {
+  if (!guard.allowed) return guard.reason
   if (state !== 'empty') {
     return `The group must be empty (it is ${state}); stop its consumers first.`
   }
   return null
 }
 
-function Actions({ cluster, group, detail, readOnly }: ActionsProps) {
+function Actions({ cluster, group, detail, guard }: ActionsProps) {
   const toast = useToast()
   const navigate = useNavigate()
   const remove = useDeleteGroup(cluster, group)
   const [deleting, setDeleting] = useState(false)
-  const blocked = blockedReason(readOnly, detail.state)
+  const blocked = blockedReason(guard, detail.state)
 
   const confirmDelete = (confirm: string) =>
     remove.mutate(confirm, {

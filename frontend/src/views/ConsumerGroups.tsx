@@ -3,35 +3,35 @@ import type { FormEvent } from 'react'
 import { Link, useParams } from 'react-router'
 import { applyFieldError } from '../api/fieldErrors'
 import type { FieldErrors } from '../api/fieldErrors'
-import { useCluster } from '../api/hooks/clusters'
 import { groupsPath, useCreateGroup, useGroups } from '../api/hooks/groups'
 import type { CreateGroupRequest } from '../api/hooks/groups'
 import { useTopics } from '../api/hooks/topics'
+import { useWriteGuard } from '../api/hooks/writeGuard'
 import { Field } from '../components/Field'
 import { GroupStateBadge } from '../components/GroupStateBadge'
 import { useToast } from '../components/Toasts'
+import { WriteButton } from '../components/WriteGuarded'
 import { BUTTON, INPUT, TABLE, TH } from '../components/styles'
 
 export function ConsumerGroups() {
   const { cluster = '' } = useParams()
   const { data: groups, error, isPending, isFetching, refetch } = useGroups(cluster)
-  const { data: clusterInfo } = useCluster(cluster)
+  const guard = useWriteGuard(cluster, 'This cluster is read-only, so groups cannot be created.')
   const [filter, setFilter] = useState('')
   const [creating, setCreating] = useState(false)
 
   const needle = filter.trim().toLowerCase()
   const visible = groups?.filter((g) => g.group_id.toLowerCase().includes(needle))
-  const canCreate = clusterInfo !== undefined && !clusterInfo.read_only
 
   return (
     <div>
       <div className="flex items-center justify-between gap-4">
         <h1 className="text-2xl font-semibold text-slate-900">Consumer Groups</h1>
-        <div className="flex gap-2">
-          {canCreate && !creating && (
-            <button type="button" onClick={() => setCreating(true)} className={BUTTON}>
+        <div className="flex items-center gap-2">
+          {!creating && (
+            <WriteButton guard={guard} onClick={() => setCreating(true)} className={BUTTON}>
               Create group
-            </button>
+            </WriteButton>
           )}
           <button
             type="button"
@@ -44,7 +44,7 @@ export function ConsumerGroups() {
         </div>
       </div>
 
-      {canCreate && creating && (
+      {guard.allowed && creating && (
         <CreateGroupForm cluster={cluster} onDone={() => setCreating(false)} />
       )}
 

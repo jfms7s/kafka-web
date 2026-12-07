@@ -202,10 +202,20 @@ describe('ConsumerGroups create', () => {
     expect(screen.getByRole('textbox', { name: 'Group id' })).not.toHaveAttribute('aria-invalid')
   })
 
-  it('is not offered on a read-only cluster', async () => {
+  it('is disabled and explained on a read-only cluster', async () => {
     setup({ readOnly: true })
     await screen.findByRole('link', { name: 'billing' })
 
-    expect(screen.queryByRole('button', { name: 'Create group' })).toBeNull()
+    const button = screen.getByRole('button', { name: 'Create group' })
+    await waitFor(() => expect(button).toHaveAccessibleDescription(/cluster is read-only/i))
+    expect(button).toBeDisabled()
+    expect(screen.getByText(/cluster is read-only/i)).toBeVisible()
+  })
+
+  it('stays disabled while it is still unknown whether the cluster is read-only', async () => {
+    setup()
+
+    expect(screen.getByRole('button', { name: 'Create group' })).toBeDisabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create group' })).toBeEnabled())
   })
 })
