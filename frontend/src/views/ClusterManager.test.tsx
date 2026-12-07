@@ -176,6 +176,28 @@ describe('ClusterManager', () => {
     expect(screen.getAllByRole('alert')[1]).toHaveTextContent('qa timed out')
   })
 
+  it('toasts each failed disconnect, even when they overlap', async () => {
+    const qa = clusterView({ name: 'qa-eu', env: 'qa', connected: true })
+    const answers: Record<string, (response: Response) => void> = {}
+    const user = setup([connected, qa], (request) => {
+      const name = /\/api\/clusters\/([^/]+)\/disconnect$/.exec(new URL(request.url).pathname)?.[1]
+      if (!name) return undefined
+      return new Promise<Response>((resolve) => (answers[name] = resolve))
+    })
+    await screen.findByRole('article', { name: 'stg-eu' })
+
+    await user.click(within(card('stg-eu')).getByRole('button', { name: 'Disconnect' }))
+    await user.click(within(card('qa-eu')).getByRole('button', { name: 'Disconnect' }))
+    await waitFor(() => expect(Object.keys(answers)).toEqual(['stg-eu', 'qa-eu']))
+
+    answers['stg-eu'](Response.json({ code: 'kafka_timeout', message: 'stg timed out' }, { status: 504 }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('stg timed out')
+
+    answers['qa-eu'](Response.json({ code: 'kafka_timeout', message: 'qa timed out' }, { status: 504 }))
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2))
+    expect(screen.getAllByRole('alert')[1]).toHaveTextContent('qa timed out')
+  })
+
   it('shows a load error', async () => {
     setup([], () => Response.json({ code: 'config_file_invalid', message: 'clusters.yaml is malformed' }, { status: 500 }))
     expect(await screen.findByText(/clusters\.yaml is malformed/)).toBeInTheDocument()

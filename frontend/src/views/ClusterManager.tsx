@@ -29,7 +29,7 @@ export function ClusterManager() {
   const toast = useToast()
   const connect = useConnect(toast.error)
   const connecting = useConnecting()
-  const disconnect = useDisconnect()
+  const disconnect = useDisconnect(toast.error)
   const remove = useDeleteCluster()
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
 
@@ -69,7 +69,7 @@ export function ClusterManager() {
             )}
             <div className="mt-4 flex flex-wrap gap-2">
               {cluster.connected ? (
-                <button type="button" className={BUTTON} onClick={() => disconnect.mutate(cluster.name, { onError: toast.error })}>
+                <button type="button" className={BUTTON} onClick={() => disconnect.mutate(cluster.name)}>
                   Disconnect
                 </button>
               ) : (

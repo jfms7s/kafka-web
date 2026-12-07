@@ -9,6 +9,7 @@ export type ConnectionView = components['schemas']['ConnectionView']
 export const clustersKey = ['clusters'] as const
 export const statusKey = ['status'] as const
 export const connectKey = ['connect'] as const
+export const disconnectKey = ['disconnect'] as const
 
 export const useClusters = () =>
   useQuery({ queryKey: clustersKey, queryFn: () => unwrap(api.GET('/api/clusters')) })
@@ -96,7 +97,10 @@ export const useConnecting = () =>
     select: (mutation) => mutation.state.variables as string,
   })
 
-export const useDisconnect = () =>
-  useClusterMutation((name: string) =>
-    unwrap(api.POST('/api/clusters/{name}/disconnect', { params: { path: { name } } })),
+/** Disconnect a cluster by name; `onError` runs for each failed disconnect, even overlapping ones. */
+export const useDisconnect = (onError?: (error: Error) => void) =>
+  useClusterMutation(
+    (name: string) =>
+      unwrap(api.POST('/api/clusters/{name}/disconnect', { params: { path: { name } } })),
+    { mutationKey: disconnectKey, onError },
   )
