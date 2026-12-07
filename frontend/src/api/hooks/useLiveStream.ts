@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { pushCapped } from '../../lib/ringBuffer'
+import type { components } from '../schema'
 import type { MessageView } from './messages'
 
 /** Messages kept in the browser; older ones fall off the front. */
@@ -7,12 +8,8 @@ export const LIVE_BUFFER_SIZE = 5000
 
 export type LiveStatus = 'idle' | 'connecting' | 'live' | 'closed' | 'error'
 
-export interface LiveParams {
-  start: 'latest' | 'offset' | 'timestamp'
-  offset?: number
-  timestamp?: number // epoch ms
-  partition?: number
-}
+/** The stream's query (backend `StreamParams`); `timestamp` is epoch ms. */
+export type LiveParams = components['schemas']['StreamParams']
 
 export interface LiveError {
   code: string
@@ -21,10 +18,10 @@ export interface LiveError {
 
 /** Frames the server sends (backend `api/stream.py`). */
 type Frame =
-  | { type: 'messages'; items: MessageView[] }
-  | { type: 'dropped'; count: number }
-  | { type: 'error'; code: string; message: string }
-  | { type: 'closed'; reason: string }
+  | components['schemas']['MessagesFrame']
+  | components['schemas']['DroppedFrame']
+  | components['schemas']['ErrorFrame']
+  | components['schemas']['ClosedFrame']
 
 const CLUSTER_CHANGED: LiveError = {
   code: 'cluster_changed',
@@ -34,9 +31,9 @@ const CLUSTER_CHANGED: LiveError = {
 /** The stream endpoint on this page's own origin (`ws:` or `wss:` to match the page). */
 export function streamUrl(cluster: string, topic: string, params: LiveParams): string {
   const query = new URLSearchParams({ start: params.start })
-  if (params.offset !== undefined) query.set('offset', String(params.offset))
-  if (params.timestamp !== undefined) query.set('timestamp', String(params.timestamp))
-  if (params.partition !== undefined) query.set('partition', String(params.partition))
+  if (params.offset != null) query.set('offset', String(params.offset))
+  if (params.timestamp != null) query.set('timestamp', String(params.timestamp))
+  if (params.partition != null) query.set('partition', String(params.partition))
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const path = `/api/clusters/${encodeURIComponent(cluster)}/topics/${encodeURIComponent(topic)}/stream`
   return `${scheme}//${location.host}${path}?${query}`

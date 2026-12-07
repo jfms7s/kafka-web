@@ -672,6 +672,75 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /**
+         * MessagesFrame
+         * @description Describes the `messages` frame for the OpenAPI schema; the frame itself is assembled as
+         *     JSON text by `_messages_frame` (each item already serialised) and never built from this.
+         */
+        MessagesFrame: {
+            /**
+             * Type
+             * @constant
+             */
+            type: "messages";
+            /** Items */
+            items: components["schemas"]["MessageView"][];
+        };
+        /** DroppedFrame */
+        DroppedFrame: {
+            /**
+             * Type
+             * @constant
+             */
+            type: "dropped";
+            /** Count */
+            count: number;
+        };
+        /**
+         * ErrorFrame
+         * @description `AppError.to_body()` plus the frame type.
+         */
+        ErrorFrame: {
+            /**
+             * Type
+             * @constant
+             */
+            type: "error";
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+            /** Field */
+            field?: string | null;
+        };
+        /** ClosedFrame */
+        ClosedFrame: {
+            /**
+             * Type
+             * @constant
+             */
+            type: "closed";
+            /**
+             * Reason
+             * @constant
+             */
+            reason: "cluster_changed";
+        };
+        /** StreamParams */
+        StreamParams: {
+            /**
+             * Start
+             * @default latest
+             * @enum {string}
+             */
+            start: "latest" | "offset" | "timestamp";
+            /** Offset */
+            offset?: number | null;
+            /** Timestamp */
+            timestamp?: number | null;
+            /** Partition */
+            partition?: number | null;
+        };
     };
     responses: never;
     parameters: never;

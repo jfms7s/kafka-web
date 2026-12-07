@@ -6,6 +6,9 @@ export type ClusterView = components['schemas']['ClusterView']
 export type ClusterInput = components['schemas']['ClusterInput']
 export type ConnectionView = components['schemas']['ConnectionView']
 
+/** The edit form's route; the name goes into a URL path segment. */
+export const clusterEditPath = (cluster: string) => `/clusters/${encodeURIComponent(cluster)}/edit`
+
 export const clustersKey = ['clusters'] as const
 export const statusKey = ['status'] as const
 export const connectKey = ['connect'] as const

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 import {
+  clusterEditPath,
   useClusters,
   useConnect,
   useConnecting,
@@ -8,6 +9,7 @@ import {
   useDisconnect,
 } from '../api/hooks/clusters'
 import type { ClusterView } from '../api/hooks/clusters'
+import { topicsPath } from '../api/hooks/topics'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { EnvBadge } from '../components/EnvBadge'
 import { useToast } from '../components/Toasts'
@@ -83,11 +85,11 @@ export function ClusterManager() {
                 </button>
               )}
               {cluster.usable && (
-                <Link to={`/c/${cluster.name}/topics`} className={BUTTON}>
+                <Link to={topicsPath(cluster.name)} className={BUTTON}>
                   Open
                 </Link>
               )}
-              <Link to={`/clusters/${cluster.name}/edit`} className={BUTTON}>
+              <Link to={clusterEditPath(cluster.name)} className={BUTTON}>
                 Edit
               </Link>
               <button type="button" className={`${BUTTON} text-red-700`} onClick={() => setPendingDelete(cluster.name)}>

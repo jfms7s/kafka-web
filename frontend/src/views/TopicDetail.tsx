@@ -1,6 +1,6 @@
 import type { ComponentType } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
-import { topicPath } from '../api/hooks/topics'
+import { topicsPath } from '../api/hooks/topics'
 import { Tabs } from '../components/Tabs'
 import { ConfigTab } from './ConfigTab'
 import { LiveTab } from './LiveTab'
@@ -32,7 +32,7 @@ export function TopicDetail() {
   return (
     <div>
       <p className="text-sm">
-        <Link to={topicPath(cluster)} className="text-slate-600 underline-offset-2 hover:underline">
+        <Link to={topicsPath(cluster)} className="text-slate-600 underline-offset-2 hover:underline">
           ← Topics
         </Link>
       </p>
