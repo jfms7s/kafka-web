@@ -1,6 +1,9 @@
 import base64
 import datetime as dt
+import subprocess
+import sys
 import textwrap
+from pathlib import Path
 
 import jks
 import pytest
@@ -90,6 +93,48 @@ def test_jks_missing_password(certs):
     out = truststore_to_pem(make_jks([certs.ca_cert], "changeit"), None)
 
     assert pem_fingerprints(out) == fingerprints([certs.ca_cert])
+
+
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+# Runs in a fresh interpreter so no other test's imports can put twofish in sys.modules (or keep
+# it out). Exit 0: converted without twofish; 3: twofish was imported; anything else: a crash.
+_TWOFISH_CANARY = textwrap.dedent(
+    """
+    import sys
+    from pathlib import Path
+
+    from kafka_web.config.truststore import truststore_to_pem
+
+    password = sys.argv[2] or None
+    truststore_to_pem(Path(sys.argv[1]).read_bytes(), password)
+    sys.exit(3 if "twofish" in sys.modules else 0)
+    """
+)
+
+
+@pytest.mark.parametrize("jceks", [False, True], ids=["jks", "jceks"])
+@pytest.mark.parametrize("password", ["changeit", ""], ids=["checked", "unchecked"])
+def test_jks_loading_never_imports_twofish(certs, tmp_path, jceks, password):
+    # pyjks depends on twofish (2013, a C extension that fails on Python 3.12+ with "No module
+    # named 'imp'"). pyjks only imports it lazily for BKS/UBER stores, which is why JKS/JCEKS
+    # truststores still load. This fails if that ever stops being true.
+    store = tmp_path / "truststore.jks"
+    store.write_bytes(make_jks([certs.ca_cert], "changeit", jceks=jceks))
+
+    result = subprocess.run(
+        [sys.executable, "-c", _TWOFISH_CANARY, str(store), password],
+        cwd=_BACKEND_DIR,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, (
+        "twofish was imported"
+        if result.returncode == 3
+        else f"exit {result.returncode}: {result.stderr}"
+    )
 
 
 def test_pkcs12_with_password(certs):
