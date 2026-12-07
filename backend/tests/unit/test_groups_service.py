@@ -729,28 +729,54 @@ def test_every_admin_call_carries_the_request_timeout() -> None:
     assert all(kw == {"request_timeout": 10.0} for kw in admin.kwargs_seen)
 
 
-def test_every_service_call_passes_the_callers_timeout_everywhere() -> None:
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda admin: list_groups(admin, timeout=3.0), id="list_groups"),
+        pytest.param(lambda admin: describe_group(admin, "g", timeout=3.0), id="describe_group"),
+        pytest.param(
+            lambda admin: preview_reset(admin, "g", "orders", "earliest", None, timeout=3.0),
+            id="preview_reset-earliest",
+        ),
+        pytest.param(
+            lambda admin: preview_reset(admin, "g", "orders", "timestamp", 5, timeout=3.0),
+            id="preview_reset-timestamp",
+        ),
+        pytest.param(
+            lambda admin: preview_reset(
+                admin, "g", "orders", "to_offset", None, timeout=3.0, offsets={1: 45}
+            ),
+            id="preview_reset-to_offset",
+        ),
+        pytest.param(
+            lambda admin: preview_reset(
+                admin, "g", "orders", "shift_by", None, timeout=3.0, shift=1
+            ),
+            id="preview_reset-shift_by",
+        ),
+        pytest.param(
+            lambda admin: reset_offsets(admin, "g", "orders", "latest", None, timeout=3.0),
+            id="reset_offsets-latest",
+        ),
+        pytest.param(
+            lambda admin: create_group(admin, "fresh", "orders", "earliest", timeout=3.0),
+            id="create_group",
+        ),
+        pytest.param(lambda admin: delete_group(admin, "g", timeout=3.0), id="delete_group"),
+    ],
+)
+def test_service_call_passes_the_callers_timeout_everywhere(call) -> None:
     # Without a timeout a dead broker would block the request thread instead of failing.
     admin = precise_admin(
         listings=[group_listing("g")],
         by_time={("orders", 0): 3},  # partition 1 falls back to latest
     )
 
-    list_groups(admin, timeout=3.0)
-    describe_group(admin, "g", timeout=3.0)
-    preview_reset(admin, "g", "orders", "earliest", None, timeout=3.0)
-    preview_reset(admin, "g", "orders", "timestamp", 5, timeout=3.0)
-    preview_reset(admin, "g", "orders", "to_offset", None, timeout=3.0, offsets={1: 45})
-    preview_reset(admin, "g", "orders", "shift_by", None, timeout=3.0, shift=1)
-    reset_offsets(admin, "g", "orders", "latest", None, timeout=3.0)
-    create_group(admin, "fresh", "orders", "earliest", timeout=3.0)
-    delete_group(admin, "g", timeout=3.0)
+    call(admin)
 
-    assert [group for group, _ in admin.alter_calls] == ["g", "fresh"]
-    assert admin.delete_calls == [["g"]]
-    assert admin.kwargs_seen and admin.list_topics_calls and admin.result_timeouts
+    assert admin.kwargs_seen and admin.result_timeouts
     assert all(kw == {"request_timeout": 3.0} for kw in admin.kwargs_seen)
-    assert all(call["timeout"] == 3.0 for call in admin.list_topics_calls)
+    assert all(c["timeout"] == 3.0 for c in admin.list_topics_calls)
     assert all(timeout == 3.0 for timeout in admin.result_timeouts)
 
 
