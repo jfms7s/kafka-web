@@ -118,10 +118,12 @@ describe('ConfirmDialog', () => {
   })
 
   it.each([
-    ['Cancel', (user: User) => user.click(screen.getByRole('button', { name: 'Cancel' }))],
-    ['Escape', (user: User) => user.keyboard('{Escape}')],
-  ])('gives focus back to the button that opened it on %s', async (_how, close) => {
-    const { user } = setupWithOpener()
+    ['Cancel', false, (user: User) => user.click(screen.getByRole('button', { name: 'Cancel' }))],
+    ['Escape', false, (user: User) => user.keyboard('{Escape}')],
+    ['Cancel under StrictMode', true, (user: User) => user.click(screen.getByRole('button', { name: 'Cancel' }))],
+    ['Escape under StrictMode', true, (user: User) => user.keyboard('{Escape}')],
+  ])('gives focus back to the button that opened it on %s', async (_how, strict, close) => {
+    const { user } = setupWithOpener(strict)
     const opener = screen.getByRole('button', { name: 'Delete stg-eu' })
     await user.click(opener)
     expect(opener).not.toHaveFocus()
