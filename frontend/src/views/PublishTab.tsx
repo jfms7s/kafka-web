@@ -1,58 +1,18 @@
-import { useEffect, useId, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
-import { ApiError } from '../api/client'
-import { useCluster } from '../api/hooks/clusters'
+import { useEffect, useState } from 'react'
+import type { FormEvent } from 'react'
+import { applyFieldError } from '../api/fieldErrors'
+import type { FieldErrors } from '../api/fieldErrors'
 import { MAX_UPLOAD_BYTES, usePublishBulk, usePublishMessage } from '../api/hooks/publish'
 import type { BatchResult } from '../api/hooks/publish'
+import { useWriteGuard } from '../api/hooks/writeGuard'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { Field } from '../components/Field'
 import { useToast } from '../components/Toasts'
+import { WriteGuarded } from '../components/WriteGuarded'
+import { BUTTON, INPUT, TABLE, TH } from '../components/styles'
 
-const INPUT = 'w-full rounded border border-slate-300 px-2 py-1.5 text-sm'
-const BUTTON =
-  'rounded border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40'
 const MAX_FAILURES_SHOWN = 200
 const SNIFF_BYTES = 4096
-
-type FieldErrors = Partial<Record<string, string>>
-
-interface FieldProps {
-  label: string
-  hint?: string
-  error?: string
-  /** Receives the props that tie the control to its label, hint and error. */
-  children: (props: {
-    id: string
-    'aria-invalid'?: true
-    'aria-describedby'?: string
-  }) => ReactNode
-}
-
-function Field({ label, hint, error, children }: FieldProps) {
-  const id = useId()
-  const hintId = `${id}-hint`
-  const errorId = `${id}-error`
-  const describedBy = [hint ? hintId : null, error ? errorId : null].filter(Boolean).join(' ')
-  return (
-    <div className="flex flex-col gap-1 text-sm text-slate-600">
-      <label htmlFor={id}>{label}</label>
-      {children({
-        id,
-        'aria-invalid': error ? true : undefined,
-        'aria-describedby': describedBy || undefined,
-      })}
-      {hint && (
-        <p id={hintId} className="text-xs text-slate-500">
-          {hint}
-        </p>
-      )}
-      {error && (
-        <p id={errorId} className="text-sm text-red-700">
-          {error}
-        </p>
-      )}
-    </div>
-  )
-}
 
 /** Same rule as the server: a first non-blank character of `[` means JSON, anything else CSV. */
 const BOM = String.fromCharCode(0xfeff)
@@ -69,23 +29,17 @@ function readHead(file: File): Promise<string> {
 }
 
 export function PublishTab({ cluster, topic }: { cluster: string; topic: string }) {
-  const { data, error, isPending } = useCluster(cluster)
-
-  if (isPending) return <p className="text-slate-500">Loading…</p>
-  if (error) return <p className="text-red-700">Could not load the cluster: {error.message}</p>
-  if (data.read_only) {
-    return (
-      <p className="rounded border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-        Cluster <span className="font-mono">{cluster}</span> is read-only, so messages cannot be
-        published to it. Clear its read-only setting in the cluster configuration to publish.
-      </p>
-    )
-  }
+  const guard = useWriteGuard(
+    cluster,
+    `Cluster ${cluster} is read-only, so messages cannot be published to it. Clear its read-only setting in the cluster configuration to publish.`,
+  )
   return (
-    <div className="space-y-10">
-      <SinglePublish cluster={cluster} topic={topic} />
-      <BulkUpload cluster={cluster} topic={topic} />
-    </div>
+    <WriteGuarded guard={guard}>
+      <div className="space-y-10">
+        <SinglePublish cluster={cluster} topic={topic} />
+        <BulkUpload cluster={cluster} topic={topic} />
+      </div>
+    </WriteGuarded>
   )
 }
 
@@ -120,13 +74,7 @@ function SinglePublish({ cluster, topic }: { cluster: string; topic: string }) {
       {
         onSuccess: (result) =>
           toast.success(`Published to partition ${result.partition}, offset ${result.offset}.`),
-        onError: (failure) => {
-          if (failure instanceof ApiError && failure.field && SINGLE_FIELDS.includes(failure.field)) {
-            setErrors({ [failure.field]: failure.message })
-          } else {
-            toast.error(failure)
-          }
-        },
+        onError: (failure) => applyFieldError(failure, SINGLE_FIELDS, setErrors, toast.error),
       },
     )
   }
@@ -139,7 +87,7 @@ function SinglePublish({ cluster, topic }: { cluster: string; topic: string }) {
       <form onSubmit={submit} className="mt-3 max-w-2xl space-y-4">
         <Field label="Key" error={errors.key}>
           {(props) => (
-            <input {...props} value={key} onChange={(e) => setKey(e.target.value)} className={`${INPUT} font-mono`} />
+            <input {...props} value={key} onChange={(e) => setKey(e.target.value)} className={`${INPUT} w-full font-mono`} />
           )}
         </Field>
         <Field label="Value" error={errors.value}>
@@ -149,7 +97,7 @@ function SinglePublish({ cluster, topic }: { cluster: string; topic: string }) {
               rows={6}
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              className={`${INPUT} font-mono`}
+              className={`${INPUT} w-full font-mono`}
             />
           )}
         </Field>
@@ -160,7 +108,7 @@ function SinglePublish({ cluster, topic }: { cluster: string; topic: string }) {
               rows={3}
               value={headers}
               onChange={(e) => setHeaders(e.target.value)}
-              className={`${INPUT} font-mono`}
+              className={`${INPUT} w-full font-mono`}
             />
           )}
         </Field>
@@ -172,7 +120,7 @@ function SinglePublish({ cluster, topic }: { cluster: string; topic: string }) {
               inputMode="numeric"
               value={partition}
               onChange={(e) => setPartition(e.target.value)}
-              className={`${INPUT} w-32`}
+              className={`${INPUT} w-full`}
             />
           )}
         </Field>
@@ -234,13 +182,7 @@ function BulkUpload({ cluster, topic }: { cluster: string; topic: string }) {
       },
       {
         onSuccess: setResult,
-        onError: (failure) => {
-          if (failure instanceof ApiError && failure.field && BULK_FIELDS.includes(failure.field)) {
-            setErrors({ [failure.field]: failure.message })
-          } else {
-            toast.error(failure)
-          }
-        },
+        onError: (failure) => applyFieldError(failure, BULK_FIELDS, setErrors, toast.error),
       },
     )
   }
@@ -276,7 +218,7 @@ function BulkUpload({ cluster, topic }: { cluster: string; topic: string }) {
           <div className="flex flex-wrap gap-4">
             <Field label="Key column" hint="Optional" error={errors.key_column}>
               {(props) => (
-                <input {...props} value={keyColumn} onChange={(e) => setKeyColumn(e.target.value)} className={INPUT} />
+                <input {...props} value={keyColumn} onChange={(e) => setKeyColumn(e.target.value)} className={`${INPUT} w-full`} />
               )}
             </Field>
             <Field
@@ -285,7 +227,7 @@ function BulkUpload({ cluster, topic }: { cluster: string; topic: string }) {
               error={errors.value_column}
             >
               {(props) => (
-                <input {...props} value={valueColumn} onChange={(e) => setValueColumn(e.target.value)} className={INPUT} />
+                <input {...props} value={valueColumn} onChange={(e) => setValueColumn(e.target.value)} className={`${INPUT} w-full`} />
               )}
             </Field>
           </div>
@@ -322,11 +264,11 @@ function UploadResults({ result }: { result: BatchResult }) {
         </span>
       </p>
       {shown.length > 0 && (
-        <table className="w-full max-w-2xl border-collapse overflow-hidden rounded-lg border border-slate-200 bg-white text-sm">
+        <table className={`${TABLE} max-w-2xl`}>
           <thead className="bg-slate-100 text-left text-slate-600">
             <tr>
-              <th className="px-3 py-2 font-medium">Row</th>
-              <th className="px-3 py-2 font-medium">Error</th>
+              <th className={TH}>Row</th>
+              <th className={TH}>Error</th>
             </tr>
           </thead>
           <tbody>

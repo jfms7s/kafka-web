@@ -162,10 +162,60 @@ describe('ConsumerGroups create', () => {
     expect(screen.getByRole('textbox', { name: 'Group id' })).toHaveValue('billing')
   })
 
-  it('is not offered on a read-only cluster', async () => {
+  it('shows a server error for the group id under that input', async () => {
+    const user = setup({
+      create: () =>
+        Response.json(
+          { code: 'validation_failed', message: 'group_id: too long', field: 'group_id' },
+          { status: 422 },
+        ),
+    })
+    await screen.findByRole('link', { name: 'billing' })
+    await user.click(screen.getByRole('button', { name: 'Create group' }))
+    await user.type(screen.getByRole('textbox', { name: 'Group id' }), 'fresh')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Topic' }), 'orders')
+
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+
+    const input = screen.getByRole('textbox', { name: 'Group id' })
+    await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'))
+    expect(input).toHaveAccessibleDescription('group_id: too long')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('toasts a server error for a field the form does not have', async () => {
+    const user = setup({
+      create: () =>
+        Response.json(
+          { code: 'validation_failed', message: 'start: invalid value', field: 'start_offset' },
+          { status: 422 },
+        ),
+    })
+    await screen.findByRole('link', { name: 'billing' })
+    await user.click(screen.getByRole('button', { name: 'Create group' }))
+    await user.type(screen.getByRole('textbox', { name: 'Group id' }), 'fresh')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Topic' }), 'orders')
+
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('start: invalid value')
+    expect(screen.getByRole('textbox', { name: 'Group id' })).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('is disabled and explained on a read-only cluster', async () => {
     setup({ readOnly: true })
     await screen.findByRole('link', { name: 'billing' })
 
-    expect(screen.queryByRole('button', { name: 'Create group' })).toBeNull()
+    const button = screen.getByRole('button', { name: 'Create group' })
+    await waitFor(() => expect(button).toHaveAccessibleDescription(/cluster is read-only/i))
+    expect(button).toBeDisabled()
+    expect(screen.getByText(/cluster is read-only/i)).toBeVisible()
+  })
+
+  it('stays disabled while it is still unknown whether the cluster is read-only', async () => {
+    setup()
+
+    expect(screen.getByRole('button', { name: 'Create group' })).toBeDisabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create group' })).toBeEnabled())
   })
 })

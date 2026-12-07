@@ -1,7 +1,6 @@
 import type { StartForm, StartMode } from '../lib/startPosition'
 import { Field } from './Field'
-
-const INPUT = 'rounded border border-slate-300 px-2 py-1.5 text-sm'
+import { INPUT } from './styles'
 
 interface StartPositionFieldsProps<Mode extends StartMode> {
   form: StartForm<Mode>
@@ -27,56 +26,68 @@ export function StartPositionFields<Mode extends StartMode>({
   return (
     <>
       <Field label="Start">
-        <select
-          value={form.start}
-          onChange={(e) => onChange({ start: e.target.value as Mode })}
-          disabled={disabled}
-          className={INPUT}
-        >
-          {Object.entries<string>(modes).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
+        {(props) => (
+          <select
+            {...props}
+            value={form.start}
+            onChange={(e) => onChange({ start: e.target.value as Mode })}
+            disabled={disabled}
+            className={INPUT}
+          >
+            {Object.entries<string>(modes).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        )}
       </Field>
       {form.start === 'offset' && (
         <Field label="Offset">
-          <input
-            type="number"
-            min={0}
-            value={form.offset}
-            onChange={(e) => onChange({ offset: e.target.value })}
-            disabled={disabled}
-            className={`${INPUT} w-32`}
-          />
+          {(props) => (
+            <input
+              {...props}
+              type="number"
+              min={0}
+              value={form.offset}
+              onChange={(e) => onChange({ offset: e.target.value })}
+              disabled={disabled}
+              className={`${INPUT} w-32`}
+            />
+          )}
         </Field>
       )}
       {form.start === 'timestamp' && (
         <Field label="Timestamp">
-          <input
-            type="datetime-local"
-            value={form.timestamp}
-            onChange={(e) => onChange({ timestamp: e.target.value })}
-            disabled={disabled}
-            className={INPUT}
-          />
+          {(props) => (
+            <input
+              {...props}
+              type="datetime-local"
+              value={form.timestamp}
+              onChange={(e) => onChange({ timestamp: e.target.value })}
+              disabled={disabled}
+              className={INPUT}
+            />
+          )}
         </Field>
       )}
       <Field label="Partition">
-        <select
-          value={form.partition}
-          onChange={(e) => onChange({ partition: e.target.value })}
-          disabled={disabled}
-          className={INPUT}
-        >
-          <option value="">All partitions</option>
-          {partitions?.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.id}
-            </option>
-          ))}
-        </select>
+        {(props) => (
+          <select
+            {...props}
+            value={form.partition}
+            onChange={(e) => onChange({ partition: e.target.value })}
+            disabled={disabled}
+            className={INPUT}
+          >
+            <option value="">All partitions</option>
+            {partitions?.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.id}
+              </option>
+            ))}
+          </select>
+        )}
       </Field>
     </>
   )

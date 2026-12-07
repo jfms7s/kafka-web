@@ -1,37 +1,37 @@
-import { useId, useState } from 'react'
+import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useParams } from 'react-router'
-import { useCluster } from '../api/hooks/clusters'
+import { applyFieldError } from '../api/fieldErrors'
+import type { FieldErrors } from '../api/fieldErrors'
 import { groupsPath, useCreateGroup, useGroups } from '../api/hooks/groups'
 import type { CreateGroupRequest } from '../api/hooks/groups'
 import { useTopics } from '../api/hooks/topics'
+import { useWriteGuard } from '../api/hooks/writeGuard'
+import { Field } from '../components/Field'
 import { GroupStateBadge } from '../components/GroupStateBadge'
 import { useToast } from '../components/Toasts'
-
-const BUTTON =
-  'rounded border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40'
-const INPUT = 'w-full rounded border border-slate-300 px-2 py-1.5 text-sm'
+import { WriteButton } from '../components/WriteGuarded'
+import { BUTTON, INPUT, TABLE, TH } from '../components/styles'
 
 export function ConsumerGroups() {
   const { cluster = '' } = useParams()
   const { data: groups, error, isPending, isFetching, refetch } = useGroups(cluster)
-  const { data: clusterInfo } = useCluster(cluster)
+  const guard = useWriteGuard(cluster, 'This cluster is read-only, so groups cannot be created.')
   const [filter, setFilter] = useState('')
   const [creating, setCreating] = useState(false)
 
   const needle = filter.trim().toLowerCase()
   const visible = groups?.filter((g) => g.group_id.toLowerCase().includes(needle))
-  const canCreate = clusterInfo !== undefined && !clusterInfo.read_only
 
   return (
     <div>
       <div className="flex items-center justify-between gap-4">
         <h1 className="text-2xl font-semibold text-slate-900">Consumer Groups</h1>
-        <div className="flex gap-2">
-          {canCreate && !creating && (
-            <button type="button" onClick={() => setCreating(true)} className={BUTTON}>
+        <div className="flex items-center gap-2">
+          {!creating && (
+            <WriteButton guard={guard} onClick={() => setCreating(true)} className={BUTTON}>
               Create group
-            </button>
+            </WriteButton>
           )}
           <button
             type="button"
@@ -44,7 +44,7 @@ export function ConsumerGroups() {
         </div>
       </div>
 
-      {canCreate && creating && (
+      {guard.allowed && creating && (
         <CreateGroupForm cluster={cluster} onDone={() => setCreating(false)} />
       )}
 
@@ -71,12 +71,12 @@ export function ConsumerGroups() {
       )}
 
       {visible && visible.length > 0 && (
-        <table className="mt-4 w-full border-collapse overflow-hidden rounded-lg border border-slate-200 bg-white text-sm">
+        <table className={`mt-4 ${TABLE}`}>
           <thead className="bg-slate-100 text-left text-slate-600">
             <tr>
-              <th className="px-3 py-2 font-medium">Group id</th>
-              <th className="px-3 py-2 font-medium">State</th>
-              <th className="px-3 py-2 font-medium">Type</th>
+              <th className={TH}>Group id</th>
+              <th className={TH}>State</th>
+              <th className={TH}>Type</th>
             </tr>
           </thead>
           <tbody>
@@ -103,15 +103,17 @@ export function ConsumerGroups() {
   )
 }
 
+/** The API field names the create form shows an error under; others are toasted. */
+const CREATE_FIELDS = ['group_id', 'topic']
+
 function CreateGroupForm({ cluster, onDone }: { cluster: string; onDone: () => void }) {
   const toast = useToast()
   const create = useCreateGroup(cluster)
   const { data: topics } = useTopics(cluster)
-  const ids = { group: useId(), topic: useId(), start: useId() }
   const [groupId, setGroupId] = useState('')
   const [topic, setTopic] = useState('')
   const [start, setStart] = useState<CreateGroupRequest['start']>('earliest')
-  const [errors, setErrors] = useState<{ group_id?: string; topic?: string }>({})
+  const [errors, setErrors] = useState<FieldErrors>({})
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
@@ -128,7 +130,7 @@ function CreateGroupForm({ cluster, onDone }: { cluster: string; onDone: () => v
           toast.success(`Created group ${created.group_id}.`)
           onDone()
         },
-        onError: (failure) => toast.error(failure),
+        onError: (failure) => applyFieldError(failure, CREATE_FIELDS, setErrors, toast.error),
       },
     )
   }
@@ -142,50 +144,49 @@ function CreateGroupForm({ cluster, onDone }: { cluster: string; onDone: () => v
       <p className="text-sm text-slate-600">
         A new group is created by committing its starting offsets for every partition of a topic.
       </p>
-      <div className="flex flex-col gap-1 text-sm text-slate-600">
-        <label htmlFor={ids.group}>Group id</label>
-        <input
-          id={ids.group}
-          autoComplete="off"
-          value={groupId}
-          onChange={(e) => setGroupId(e.target.value)}
-          aria-invalid={errors.group_id ? true : undefined}
-          className={`${INPUT} font-mono`}
-        />
-        {errors.group_id && <p className="text-red-700">{errors.group_id}</p>}
-      </div>
-      <div className="flex flex-col gap-1 text-sm text-slate-600">
-        <label htmlFor={ids.topic}>Topic</label>
-        <select
-          id={ids.topic}
-          value={topic}
-          onChange={(e) => setTopic(e.target.value)}
-          aria-invalid={errors.topic ? true : undefined}
-          className={INPUT}
-        >
-          <option value="">Select a topic…</option>
-          {topics
-            ?.filter((t) => !t.internal)
-            .map((t) => (
-              <option key={t.name} value={t.name}>
-                {t.name}
-              </option>
-            ))}
-        </select>
-        {errors.topic && <p className="text-red-700">{errors.topic}</p>}
-      </div>
-      <div className="flex flex-col gap-1 text-sm text-slate-600">
-        <label htmlFor={ids.start}>Start</label>
-        <select
-          id={ids.start}
-          value={start}
-          onChange={(e) => setStart(e.target.value as CreateGroupRequest['start'])}
-          className={INPUT}
-        >
-          <option value="earliest">earliest</option>
-          <option value="latest">latest</option>
-        </select>
-      </div>
+      <Field label="Group id" error={errors.group_id}>
+        {(props) => (
+          <input
+            {...props}
+            autoComplete="off"
+            value={groupId}
+            onChange={(e) => setGroupId(e.target.value)}
+            className={`${INPUT} w-full font-mono`}
+          />
+        )}
+      </Field>
+      <Field label="Topic" error={errors.topic}>
+        {(props) => (
+          <select
+            {...props}
+            value={topic}
+            onChange={(e) => setTopic(e.target.value)}
+            className={`${INPUT} w-full`}
+          >
+            <option value="">Select a topic…</option>
+            {topics
+              ?.filter((t) => !t.internal)
+              .map((t) => (
+                <option key={t.name} value={t.name}>
+                  {t.name}
+                </option>
+              ))}
+          </select>
+        )}
+      </Field>
+      <Field label="Start">
+        {(props) => (
+          <select
+            {...props}
+            value={start}
+            onChange={(e) => setStart(e.target.value as CreateGroupRequest['start'])}
+            className={`${INPUT} w-full`}
+          >
+            <option value="earliest">earliest</option>
+            <option value="latest">latest</option>
+          </select>
+        )}
+      </Field>
       <div className="flex gap-2">
         <button type="submit" disabled={create.isPending} className={BUTTON}>
           {create.isPending ? 'Creating…' : 'Create'}

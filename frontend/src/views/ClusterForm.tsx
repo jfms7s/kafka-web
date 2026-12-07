@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import type { FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { ApiError } from '../api/client'
+import { applyFieldError } from '../api/fieldErrors'
+import type { FieldErrors } from '../api/fieldErrors'
 import {
   useCluster,
   useCreateCluster,
@@ -9,7 +10,9 @@ import {
   useUpdateCluster,
 } from '../api/hooks/clusters'
 import type { ClusterInput, ClusterView } from '../api/hooks/clusters'
+import { Field } from '../components/Field'
 import { useToast } from '../components/Toasts'
+import { FORM_INPUT } from '../components/styles'
 
 type Protocol = ClusterInput['security_protocol'] & string
 type Mechanism = ClusterInput['sasl_mechanism'] & string
@@ -19,6 +22,20 @@ const MECHANISMS: Mechanism[] = ['PLAIN', 'SCRAM-SHA-256', 'SCRAM-SHA-512']
 const TRUSTSTORE_REQUIRED = 'Truststore is required for TLS'
 const NO_PASSWORD = 'Password is required (none is saved)'
 const KEEP_HINT = 'Leave blank to keep the saved value'
+/** The API field names this form shows an error under; errors for any other field are toasted. */
+const FORM_FIELDS = [
+  'name',
+  'env',
+  'region',
+  'bootstrap_servers',
+  'security_protocol',
+  'sasl_mechanism',
+  'sasl_username',
+  'sasl_password',
+  'truststore',
+  'truststore_password',
+  'extra',
+]
 
 const usesTls = (p: Protocol) => p === 'SSL' || p === 'SASL_SSL'
 const usesSasl = (p: Protocol) => p === 'SASL_PLAINTEXT' || p === 'SASL_SSL'
@@ -42,7 +59,6 @@ interface FormState {
   extra: string
 }
 
-type FieldErrors = Partial<Record<string, string>>
 type TestResult = { ok: true } | { ok: false; message: string }
 
 const formatExtra = (extra: Record<string, string>) =>
@@ -206,13 +222,6 @@ function FormBody({ saved }: { saved?: ClusterView }) {
     return input
   }
 
-  function reportServerError(error: unknown) {
-    if (error instanceof ApiError && error.field) {
-      setErrors({ [error.field]: error.message })
-    } else {
-      toast.error(error)
-    }
-  }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -222,7 +231,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
       await (editing ? update.mutateAsync(input) : create.mutateAsync(input))
       await navigate('/')
     } catch (error) {
-      reportServerError(error)
+      applyFieldError(error, FORM_FIELDS, setErrors, toast.error)
     }
   }
 
@@ -234,22 +243,12 @@ function FormBody({ saved }: { saved?: ClusterView }) {
       await testConnection.mutateAsync({ input, existing: saved?.name })
       setTestResult({ ok: true })
     } catch (error) {
-      if (error instanceof ApiError && error.field) setErrors({ [error.field]: error.message })
+      // The status line below reports every failure, so nothing is toasted; a known field also
+      // gets the error under its input.
+      applyFieldError(error, FORM_FIELDS, setErrors, () => {})
       setTestResult({ ok: false, message: error instanceof Error ? error.message : 'Test failed' })
     }
   }
-
-  const fieldProps = (field: string) => ({
-    id: `f-${field}`,
-    'aria-invalid': errors[field] ? true : undefined,
-    'aria-describedby': errors[field] ? `f-${field}-error` : undefined,
-  })
-  const fieldError = (field: string) =>
-    errors[field] ? (
-      <p id={`f-${field}-error`} className="mt-1 text-sm text-red-700">
-        {errors[field]}
-      </p>
-    ) : null
 
   const saving = create.isPending || update.isPending
 
@@ -259,96 +258,112 @@ function FormBody({ saved }: { saved?: ClusterView }) {
         {editing ? `Edit cluster ${saved.name}` : 'Add cluster'}
       </h1>
 
-      <Field label="Name" htmlFor="f-name" error={fieldError('name')}>
-        <input
-          {...fieldProps('name')}
-          required
-          disabled={editing}
-          pattern="[a-z0-9][a-z0-9\-]{0,62}"
-          title="Lowercase letters, digits and hyphens; cannot be changed later"
-          value={form.name}
-          onChange={(e) => set('name', e.target.value)}
-          className={INPUT}
-        />
+      <Field look="form" label="Name" id="f-name" error={errors.name}>
+        {(props) => (
+          <input
+            {...props}
+            required
+            disabled={editing}
+            pattern="[a-z0-9][a-z0-9\-]{0,62}"
+            title="Lowercase letters, digits and hyphens; cannot be changed later"
+            value={form.name}
+            onChange={(e) => set('name', e.target.value)}
+            className={FORM_INPUT}
+          />
+        )}
       </Field>
-      <Field label="Environment" htmlFor="f-env" error={fieldError('env')}>
-        <input
-          {...fieldProps('env')}
-          required
-          placeholder="qa, stg, prd…"
-          value={form.env}
-          onChange={(e) => changeEnv(e.target.value)}
-          className={INPUT}
-        />
+      <Field look="form" label="Environment" id="f-env" error={errors.env}>
+        {(props) => (
+          <input
+            {...props}
+            required
+            placeholder="qa, stg, prd…"
+            value={form.env}
+            onChange={(e) => changeEnv(e.target.value)}
+            className={FORM_INPUT}
+          />
+        )}
       </Field>
-      <Field label="Region" htmlFor="f-region" error={fieldError('region')}>
-        <input
-          {...fieldProps('region')}
-          placeholder="optional"
-          value={form.region}
-          onChange={(e) => set('region', e.target.value)}
-          className={INPUT}
-        />
+      <Field look="form" label="Region" id="f-region" error={errors.region}>
+        {(props) => (
+          <input
+            {...props}
+            placeholder="optional"
+            value={form.region}
+            onChange={(e) => set('region', e.target.value)}
+            className={FORM_INPUT}
+          />
+        )}
       </Field>
-      <Field label="Bootstrap servers" htmlFor="f-bootstrap_servers" error={fieldError('bootstrap_servers')}>
-        <input
-          {...fieldProps('bootstrap_servers')}
-          required
-          placeholder="host1:9092,host2:9092"
-          value={form.bootstrapServers}
-          onChange={(e) => set('bootstrapServers', e.target.value)}
-          className={INPUT}
-        />
+      <Field look="form" label="Bootstrap servers" id="f-bootstrap_servers" error={errors.bootstrap_servers}>
+        {(props) => (
+          <input
+            {...props}
+            required
+            placeholder="host1:9092,host2:9092"
+            value={form.bootstrapServers}
+            onChange={(e) => set('bootstrapServers', e.target.value)}
+            className={FORM_INPUT}
+          />
+        )}
       </Field>
-      <Field label="Security protocol" htmlFor="f-security_protocol" error={fieldError('security_protocol')}>
-        <select
-          {...fieldProps('security_protocol')}
-          value={form.protocol}
-          onChange={(e) => set('protocol', e.target.value as Protocol)}
-          className={INPUT}
-        >
-          {PROTOCOLS.map((p) => (
-            <option key={p}>{p}</option>
-          ))}
-        </select>
+      <Field look="form" label="Security protocol" id="f-security_protocol" error={errors.security_protocol}>
+        {(props) => (
+          <select
+            {...props}
+            value={form.protocol}
+            onChange={(e) => set('protocol', e.target.value as Protocol)}
+            className={FORM_INPUT}
+          >
+            {PROTOCOLS.map((p) => (
+              <option key={p}>{p}</option>
+            ))}
+          </select>
+        )}
       </Field>
 
       {sasl && (
         <fieldset className="space-y-5 rounded border border-slate-200 p-4">
           <legend className="px-1 text-sm font-medium text-slate-600">SASL</legend>
-          <Field label="SASL mechanism" htmlFor="f-sasl_mechanism" error={fieldError('sasl_mechanism')}>
-            <select
-              {...fieldProps('sasl_mechanism')}
-              value={form.mechanism}
-              onChange={(e) => set('mechanism', e.target.value as Mechanism)}
-              className={INPUT}
-            >
-              {MECHANISMS.map((m) => (
-                <option key={m}>{m}</option>
-              ))}
-            </select>
+          <Field look="form" label="SASL mechanism" id="f-sasl_mechanism" error={errors.sasl_mechanism}>
+            {(props) => (
+              <select
+                {...props}
+                value={form.mechanism}
+                onChange={(e) => set('mechanism', e.target.value as Mechanism)}
+                className={FORM_INPUT}
+              >
+                {MECHANISMS.map((m) => (
+                  <option key={m}>{m}</option>
+                ))}
+              </select>
+            )}
           </Field>
-          <Field label="SASL username" htmlFor="f-sasl_username" error={fieldError('sasl_username')}>
-            <input
-              {...fieldProps('sasl_username')}
-              required
-              autoComplete="off"
-              value={form.username}
-              onChange={(e) => set('username', e.target.value)}
-              className={INPUT}
-            />
+          <Field look="form" label="SASL username" id="f-sasl_username" error={errors.sasl_username}>
+            {(props) => (
+              <input
+                {...props}
+                required
+                autoComplete="off"
+                value={form.username}
+                onChange={(e) => set('username', e.target.value)}
+                className={FORM_INPUT}
+              />
+            )}
           </Field>
-          <Field label="SASL password" htmlFor="f-sasl_password" error={fieldError('sasl_password')}>
-            <input
-              {...fieldProps('sasl_password')}
-              type="password"
-              required={!hasSavedPassword}
-              autoComplete="new-password"
-              placeholder={hasSavedPassword ? KEEP_HINT : ''}
-              value={form.password}
-              onChange={(e) => set('password', e.target.value)}
-              className={INPUT}
-            />
+          <Field look="form" label="SASL password" id="f-sasl_password" error={errors.sasl_password}>
+            {(props) => (
+              <input
+                {...props}
+                type="password"
+                required={!hasSavedPassword}
+                autoComplete="new-password"
+                placeholder={hasSavedPassword ? KEEP_HINT : ''}
+                value={form.password}
+                onChange={(e) => set('password', e.target.value)}
+                className={FORM_INPUT}
+              />
+            )}
           </Field>
         </fieldset>
       )}
@@ -368,50 +383,58 @@ function FormBody({ saved }: { saved?: ClusterView }) {
               </ul>
             </div>
           )}
-          <Field label="Truststore file" htmlFor="f-truststore_file">
-            <input
-              id="f-truststore_file"
-              type="file"
-              onChange={(e) => void chooseFile(e.target.files?.[0])}
-              className="block w-full text-sm"
-            />
+          <Field look="form" label="Truststore file" id="f-truststore_file">
+            {(props) => (
+              <input
+                {...props}
+                type="file"
+                onChange={(e) => void chooseFile(e.target.files?.[0])}
+                className="block w-full text-sm"
+              />
+            )}
           </Field>
-          <Field label="Truststore (base64)" htmlFor="f-truststore" error={fieldError('truststore')}>
-            <textarea
-              {...fieldProps('truststore')}
-              rows={3}
-              disabled={file !== null}
-              placeholder={
-                editing ? 'Leave blank to keep the saved truststore' : 'or paste the base64 content'
-              }
-              value={form.pastedTruststore}
-              onChange={(e) => set('pastedTruststore', e.target.value)}
-              className={`${INPUT} font-mono text-xs`}
-            />
+          <Field look="form" label="Truststore (base64)" id="f-truststore" error={errors.truststore}>
+            {(props) => (
+              <textarea
+                {...props}
+                rows={3}
+                disabled={file !== null}
+                placeholder={
+                  editing ? 'Leave blank to keep the saved truststore' : 'or paste the base64 content'
+                }
+                value={form.pastedTruststore}
+                onChange={(e) => set('pastedTruststore', e.target.value)}
+                className={`${FORM_INPUT} font-mono text-xs`}
+              />
+            )}
           </Field>
-          <Field label="Truststore password" htmlFor="f-truststore_password" error={fieldError('truststore_password')}>
-            <input
-              {...fieldProps('truststore_password')}
-              type="password"
-              autoComplete="new-password"
-              placeholder={editing ? 'Only needed with a new truststore; leave blank to keep' : 'if the store has one'}
-              value={form.truststorePassword}
-              onChange={(e) => set('truststorePassword', e.target.value)}
-              className={INPUT}
-            />
+          <Field look="form" label="Truststore password" id="f-truststore_password" error={errors.truststore_password}>
+            {(props) => (
+              <input
+                {...props}
+                type="password"
+                autoComplete="new-password"
+                placeholder={editing ? 'Only needed with a new truststore; leave blank to keep' : 'if the store has one'}
+                value={form.truststorePassword}
+                onChange={(e) => set('truststorePassword', e.target.value)}
+                className={FORM_INPUT}
+              />
+            )}
           </Field>
         </fieldset>
       )}
 
-      <Field label="Extra properties (one key=value per line)" htmlFor="f-extra" error={fieldError('extra')}>
-        <textarea
-          {...fieldProps('extra')}
-          rows={3}
-          placeholder="raw librdkafka properties"
-          value={form.extra}
-          onChange={(e) => set('extra', e.target.value)}
-          className={`${INPUT} font-mono text-xs`}
-        />
+      <Field look="form" label="Extra properties (one key=value per line)" id="f-extra" error={errors.extra}>
+        {(props) => (
+          <textarea
+            {...props}
+            rows={3}
+            placeholder="raw librdkafka properties"
+            value={form.extra}
+            onChange={(e) => set('extra', e.target.value)}
+            className={`${FORM_INPUT} font-mono text-xs`}
+          />
+        )}
       </Field>
 
       <label className="flex items-center gap-2 text-sm text-slate-800">
@@ -454,20 +477,5 @@ function FormBody({ saved }: { saved?: ClusterView }) {
         </span>
       </div>
     </form>
-  )
-}
-
-const INPUT =
-  'mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-500'
-
-function Field(props: { label: string; htmlFor: string; error?: ReactNode; children: ReactNode }) {
-  return (
-    <div>
-      <label htmlFor={props.htmlFor} className="block text-sm font-medium text-slate-700">
-        {props.label}
-      </label>
-      {props.children}
-      {props.error}
-    </div>
   )
 }

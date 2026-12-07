@@ -5,6 +5,7 @@ import { LIVE_BUFFER_SIZE, useLiveStream } from '../api/hooks/useLiveStream'
 import type { LiveParams, LiveStatus } from '../api/hooks/useLiveStream'
 import { MessageTable } from '../components/MessageTable'
 import { StartPositionFields } from '../components/StartPositionFields'
+import { BUTTON, BUTTON_PRIMARY } from '../components/styles'
 import { missingStartInput, startParams } from '../lib/startPosition'
 import type { StartForm } from '../lib/startPosition'
 
@@ -18,8 +19,6 @@ const START_MODES: Record<StartMode, string> = {
   offset: 'offset',
   timestamp: 'timestamp',
 }
-
-const BUTTON = 'rounded px-4 py-1.5 text-sm disabled:opacity-40'
 
 const STATUS_STYLE: Record<LiveStatus, string> = {
   idle: 'bg-slate-100 text-slate-600',
@@ -57,7 +56,7 @@ export function LiveTab({ cluster, topic }: { cluster: string; topic: string }) 
         <button
           type="submit"
           disabled={missing !== null || running}
-          className={`${BUTTON} bg-slate-900 text-white hover:bg-slate-700`}
+          className={BUTTON_PRIMARY}
         >
           Start
         </button>
@@ -65,7 +64,7 @@ export function LiveTab({ cluster, topic }: { cluster: string; topic: string }) 
           type="button"
           onClick={live.stop}
           disabled={!running}
-          className={`${BUTTON} border border-slate-300 hover:bg-slate-50`}
+          className={BUTTON}
         >
           Stop
         </button>

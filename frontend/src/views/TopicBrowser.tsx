@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { topicPath, useTopics } from '../api/hooks/topics'
+import { BUTTON, TABLE, TH } from '../components/styles'
 
 export function TopicBrowser() {
   const { cluster = '' } = useParams()
@@ -18,7 +19,7 @@ export function TopicBrowser() {
           type="button"
           onClick={() => void refetch()}
           disabled={isFetching}
-          className="rounded border border-slate-300 px-3 py-1 text-sm hover:bg-slate-50 disabled:opacity-40"
+          className={BUTTON}
         >
           Refresh
         </button>
@@ -47,12 +48,12 @@ export function TopicBrowser() {
       )}
 
       {visible && visible.length > 0 && (
-        <table className="mt-4 w-full border-collapse overflow-hidden rounded-lg border border-slate-200 bg-white text-sm">
+        <table className={`mt-4 ${TABLE}`}>
           <thead className="bg-slate-100 text-left text-slate-600">
             <tr>
-              <th className="px-3 py-2 font-medium">Name</th>
-              <th className="px-3 py-2 font-medium">Partitions</th>
-              <th className="px-3 py-2 font-medium">Replication factor</th>
+              <th className={TH}>Name</th>
+              <th className={TH}>Partitions</th>
+              <th className={TH}>Replication factor</th>
             </tr>
           </thead>
           <tbody>

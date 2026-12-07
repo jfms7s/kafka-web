@@ -1,7 +1,8 @@
-import { useId, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { useCluster } from '../api/hooks/clusters'
+import { applyFieldError } from '../api/fieldErrors'
+import type { FieldErrors } from '../api/fieldErrors'
 import {
   groupsPath,
   useDeleteGroup,
@@ -16,23 +17,24 @@ import type {
   ResetStrategy,
   ResetTarget,
 } from '../api/hooks/groups'
+import { useWriteGuard } from '../api/hooks/writeGuard'
+import type { WriteGuard } from '../api/hooks/writeGuard'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { Field } from '../components/Field'
 import { GroupStateBadge } from '../components/GroupStateBadge'
 import { useToast } from '../components/Toasts'
+import { BUTTON, INPUT, TABLE, TH } from '../components/styles'
 import { epochMs } from '../lib/startPosition'
 
-const BUTTON =
-  'rounded border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40'
-const INPUT = 'rounded border border-slate-300 px-2 py-1.5 text-sm'
-const TABLE =
-  'w-full border-collapse overflow-hidden rounded-lg border border-slate-200 bg-white text-sm'
-const TH = 'px-3 py-2 font-medium'
 const UNKNOWN = '—'
 
 export function GroupDetail() {
   const { cluster = '', group = '' } = useParams()
   const { data, error, isPending, isFetching, refetch } = useGroup(cluster, group)
-  const { data: clusterInfo } = useCluster(cluster)
+  const guard = useWriteGuard(
+    cluster,
+    'This cluster is read-only, so group offsets and groups cannot be changed.',
+  )
 
   return (
     <div>
@@ -70,7 +72,7 @@ export function GroupDetail() {
             cluster={cluster}
             group={group}
             detail={data}
-            readOnly={clusterInfo?.read_only ?? true}
+            guard={guard}
           />
         </div>
       )}
@@ -165,24 +167,24 @@ interface ActionsProps {
   cluster: string
   group: string
   detail: GroupDetailView
-  readOnly: boolean
+  guard: WriteGuard
 }
 
 /** Why the write actions are unavailable, or null when they are. */
-function blockedReason(readOnly: boolean, state: string): string | null {
-  if (readOnly) return 'This cluster is read-only, so group offsets and groups cannot be changed.'
+function blockedReason(guard: WriteGuard, state: string): string | null {
+  if (!guard.allowed) return guard.reason
   if (state !== 'empty') {
     return `The group must be empty (it is ${state}); stop its consumers first.`
   }
   return null
 }
 
-function Actions({ cluster, group, detail, readOnly }: ActionsProps) {
+function Actions({ cluster, group, detail, guard }: ActionsProps) {
   const toast = useToast()
   const navigate = useNavigate()
   const remove = useDeleteGroup(cluster, group)
   const [deleting, setDeleting] = useState(false)
-  const blocked = blockedReason(readOnly, detail.state)
+  const blocked = blockedReason(guard, detail.state)
 
   const confirmDelete = (confirm: string) =>
     remove.mutate(confirm, {
@@ -250,6 +252,15 @@ interface RowState {
   target: string
 }
 
+/** The API field names the reset form shows an error under; others are toasted. */
+const RESET_FIELDS = ['topic', 'timestamp', 'shift']
+/** The fields of `RESET_FIELDS` the form has an input for under `strategy`. */
+const shownResetFields = (strategy: ResetStrategy): string[] => [
+  'topic',
+  ...(strategy === 'timestamp' ? ['timestamp'] : []),
+  ...(strategy === 'shift_by' ? ['shift'] : []),
+]
+
 const rowKey = (o: GroupOffset) => `${o.topic}/${o.partition}`
 const defaultRow = (o: GroupOffset): RowState => ({
   selected: true,
@@ -277,7 +288,6 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
   const toast = useToast()
   const preview = usePreviewReset(cluster, group)
   const reset = useResetOffsets(cluster, group)
-  const ids = { topic: useId(), strategy: useId(), timestamp: useId(), shift: useId() }
 
   const topics = useMemo(
     () => [...new Set(detail.offsets.map((o) => o.topic))].sort(),
@@ -289,6 +299,7 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
   const [shift, setShift] = useState('')
   const [rowEdits, setRowEdits] = useState<Record<string, RowState>>({})
   const [formError, setFormError] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [plan, setPlan] = useState<{ spec: ResetSpec; targets: ResetTarget[] } | null>(null)
 
   const topic = topics.includes(topicChoice) ? topicChoice : (topics[0] ?? '')
@@ -299,6 +310,21 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
   const editRow = (o: GroupOffset, change: Partial<RowState>) =>
     setRowEdits((current) => ({ ...current, [rowKey(o)]: { ...row(o), ...change } }))
   const chosen = partitions.filter((o) => row(o).selected)
+
+  /** Drop the server's field errors except those `keep` accepts. */
+  const keepFieldErrors = (keep: (name: string) => boolean) =>
+    setFieldErrors((current) =>
+      Object.fromEntries(Object.entries(current).filter(([name]) => keep(name))),
+    )
+  // An edited field's error is about the old value, so it goes.
+  const clearFieldError = (name: string) => keepFieldErrors((other) => other !== name)
+  // A field the new strategy hides takes its error with it: it must not linger unseen and
+  // reappear with the field.
+  const changeStrategy = (next: ResetStrategy) => {
+    setStrategy(next)
+    const shown = shownResetFields(next)
+    keepFieldErrors((name) => shown.includes(name))
+  }
 
   /** The request body, or the reason the form is not ready. */
   function buildSpec(): ResetSpec | string {
@@ -333,9 +359,10 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
       return
     }
     setFormError(null)
+    setFieldErrors({})
     preview.mutate(spec, {
       onSuccess: (targets) => setPlan({ spec, targets }),
-      onError: (failure) => toast.error(failure),
+      onError: (failure) => applyFieldError(failure, RESET_FIELDS, setFieldErrors, toast.error),
     })
   }
 
@@ -348,7 +375,7 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
       { topic: plan.spec.topic, strategy: 'to_offset', partitions, confirm },
       {
         onSuccess: () => toast.success(`Offsets of ${group} reset.`),
-        onError: (failure) => toast.error(failure),
+        onError: (failure) => applyFieldError(failure, RESET_FIELDS, setFieldErrors, toast.error),
         onSettled: () => setPlan(null),
       },
     )
@@ -358,60 +385,73 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
     <>
       <form onSubmit={requestReset} className="space-y-3">
         <div className="flex flex-wrap items-end gap-4">
-          <div className="flex flex-col gap-1 text-sm text-slate-600">
-            <label htmlFor={ids.topic}>Topic</label>
-            <select
-              id={ids.topic}
-              value={topic}
-              onChange={(e) => setTopic(e.target.value)}
-              className={INPUT}
-            >
-              {topics.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex flex-col gap-1 text-sm text-slate-600">
-            <label htmlFor={ids.strategy}>Strategy</label>
-            <select
-              id={ids.strategy}
-              value={strategy}
-              onChange={(e) => setStrategy(e.target.value as ResetStrategy)}
-              className={INPUT}
-            >
-              {Object.entries(STRATEGY_LABELS).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </div>
-          {strategy === 'timestamp' && (
-            <div className="flex flex-col gap-1 text-sm text-slate-600">
-              <label htmlFor={ids.timestamp}>Timestamp</label>
-              <input
-                id={ids.timestamp}
-                type="datetime-local"
-                value={timestamp}
-                onChange={(e) => setTimestamp(e.target.value)}
+          <Field label="Topic" error={fieldErrors.topic}>
+            {(props) => (
+              <select
+                {...props}
+                value={topic}
+                onChange={(e) => {
+                  setTopic(e.target.value)
+                  clearFieldError('topic')
+                }}
                 className={INPUT}
-              />
-            </div>
+              >
+                {topics.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          <Field label="Strategy">
+            {(props) => (
+              <select
+                {...props}
+                value={strategy}
+                onChange={(e) => changeStrategy(e.target.value as ResetStrategy)}
+                className={INPUT}
+              >
+                {Object.entries(STRATEGY_LABELS).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          {strategy === 'timestamp' && (
+            <Field label="Timestamp" error={fieldErrors.timestamp}>
+              {(props) => (
+                <input
+                  {...props}
+                  type="datetime-local"
+                  value={timestamp}
+                  onChange={(e) => {
+                    setTimestamp(e.target.value)
+                    clearFieldError('timestamp')
+                  }}
+                  className={INPUT}
+                />
+              )}
+            </Field>
           )}
           {strategy === 'shift_by' && (
-            <div className="flex flex-col gap-1 text-sm text-slate-600">
-              <label htmlFor={ids.shift}>Shift by</label>
-              <input
-                id={ids.shift}
-                inputMode="numeric"
-                placeholder="-1000 rewinds, 1 skips one"
-                value={shift}
-                onChange={(e) => setShift(e.target.value)}
-                className={INPUT}
-              />
-            </div>
+            <Field label="Shift by" error={fieldErrors.shift}>
+              {(props) => (
+                <input
+                  {...props}
+                  inputMode="numeric"
+                  placeholder="-1000 rewinds, 1 skips one"
+                  value={shift}
+                  onChange={(e) => {
+                    setShift(e.target.value)
+                    clearFieldError('shift')
+                  }}
+                  className={INPUT}
+                />
+              )}
+            </Field>
           )}
           <span title={blocked ?? undefined}>
             <button
