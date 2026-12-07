@@ -10,10 +10,12 @@ if [[ "$mode" == "prod" ]]; then
   dist_index="$root/frontend/dist/index.html"
   rebuild=1
   if [[ "${KAFKA_WEB_REBUILD:-}" != 1 && -f "$dist_index" ]]; then
-    stale="$(find "$root/frontend/src" "$root/frontend/index.html" "$root/frontend/package.json" \
+    # A find error (an input renamed or removed) counts as stale: rebuild rather than abort.
+    if stale="$(find "$root/frontend/src" "$root/frontend/index.html" "$root/frontend/package.json" \
       "$root/frontend/package-lock.json" "$root/frontend/vite.config.ts" "$root/frontend"/tsconfig*.json \
-      -newer "$dist_index" -print -quit)"
-    [[ -z "$stale" ]] && rebuild=0
+      -newer "$dist_index" -print -quit 2>/dev/null)" && [[ -z "$stale" ]]; then
+      rebuild=0
+    fi
   fi
   if ((rebuild)); then
     (cd "$root/frontend" && npm run build)
