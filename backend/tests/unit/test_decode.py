@@ -1,9 +1,11 @@
 import json
+import re
 from typing import Any
 
 import pytest
 from confluent_kafka import TIMESTAMP_LOG_APPEND_TIME, TIMESTAMP_NOT_AVAILABLE
 
+from kafka_web.services import decode
 from kafka_web.services.decode import MAX_JSON_DEPTH, decode_bytes, to_message_view
 from tests.fakes import FakeMessage
 
@@ -139,6 +141,10 @@ def _nested(depth: int) -> bytes:
 # json.loads accepts all of these, but they cannot be serialised back to the browser.
 UNSERIALISABLE_JSON = {
     "lone_surrogate": b'{"a": "\\ud800"}',
+    "lone_low_surrogate": b'["\\udc00"]',
+    "lone_surrogate_upper_case": b'"\\uDBFF"',
+    "lone_surrogate_in_key": b'{"\\ud800": 1}',
+    "reversed_pair": b'"\\ude00\\ud83d"',
     "255_deep": _nested(255),
     "5000_deep": _nested(5000),
     "deep_in_object": b'{"a":' * 300 + b"1" + b"}" * 300,
@@ -172,3 +178,61 @@ def test_deeply_nested_json_within_the_limit_is_still_json() -> None:
 
 def test_json_one_level_past_the_limit_is_text() -> None:
     assert decode_bytes(_nested(MAX_JSON_DEPTH + 1)).is_json is False
+
+
+def _count_to_json(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    calls: list[object] = []
+    real = decode.to_json
+
+    def counting(value: object) -> bytes:
+        calls.append(value)
+        return real(value)
+
+    monkeypatch.setattr(decode, "to_json", counting)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b'{"a": [1, 2.5, null, true, "caf\\u00e9 \\u4e2d"], "b": {"c": "d"}}', b"7", b'"text"'],
+)
+def test_json_without_a_surrogate_escape_is_not_serialised_to_check_it(
+    raw: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _count_to_json(monkeypatch)
+
+    assert decode_bytes(raw).is_json is True
+    assert calls == []
+
+
+def test_a_surrogate_pair_is_still_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _count_to_json(monkeypatch)
+
+    d = decode_bytes(b'{"emoji": "\\ud83d\\ude00"}')
+
+    assert (d.is_json, d.json_value) == (True, {"emoji": "\U0001f600"})
+    assert len(calls) == 1  # an escape in U+D800-U+DFFF still gets the full check
+
+
+# Payloads whose serialised MessageView must not change with the surrogate pre-check.
+PINNED_PAYLOADS = [
+    *UNSERIALISABLE_JSON.values(),
+    b'{"a": [1, 2.5e-3, null, true, false, "x"], "b": {"c": {}}, "n": 123456789012345678901234}',
+    b'{"emoji": "\\ud83d\\ude00", "uDBFF": "\\\\ud800"}',  # a pair, and an escaped backslash
+    b'"\\u00e9\\u2028"',
+    b"not json",
+    b"\xff\xfe",
+    b"",
+    _nested(MAX_JSON_DEPTH),
+]
+
+
+@pytest.mark.parametrize("raw", PINNED_PAYLOADS, ids=range(len(PINNED_PAYLOADS)))
+def test_message_view_bytes_match_the_always_serialise_check(
+    raw: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = to_message_view(FakeMessage(key=raw, value=raw, headers=[("h", raw)]))
+    monkeypatch.setattr(decode, "_SURROGATE", re.compile(""))  # matches every text: old behaviour
+    reference = to_message_view(FakeMessage(key=raw, value=raw, headers=[("h", raw)]))
+
+    assert view.model_dump_json() == reference.model_dump_json()
