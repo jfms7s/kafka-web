@@ -7,12 +7,14 @@ Port of `truststore_b64_to_pem` from the Delta CDF notebook, made strict: every 
 import base64
 import binascii
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 
 import jks
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.bindings._rust import openssl as rust_openssl
 from cryptography.hazmat.primitives.serialization import Encoding, pkcs12
 
 from kafka_web.errors import ValidationFailed
@@ -117,14 +119,13 @@ def _certs_from_der(data: bytes, password: str | None) -> list[x509.Certificate]
     try:
         bundle = pkcs12.load_pkcs12(data, password.encode() if password else None)
     except UnsupportedAlgorithm as exc:
-        raise TruststoreError(
-            "Truststore uses an encryption algorithm that is not supported (typically legacy "
-            "RC2 PKCS12 from an old Java keytool); re-export it with modern (AES) encryption "
-            "or as PEM/JKS",
-            code="truststore_unrecognized_format",
-        ) from exc
+        raise _legacy_encryption_error() from exc
     except ValueError as exc:
         if "password" in str(exc).lower():
+            # Without OpenSSL's legacy provider, cryptography reports an RC2/RC4 PKCS12 as
+            # "Invalid password" even when the password is right, so no password can open it.
+            if not _legacy_provider_available() and _uses_legacy_pbe(data):
+                raise _legacy_encryption_error() from exc
             raise _password_error(password) from exc
         # Not a PKCS12 container; it may still be a single DER certificate.
         try:
@@ -146,3 +147,107 @@ def _password_error(password: str | None) -> TruststoreError:
             "Truststore requires a password", code="truststore_password_required"
         )
     return TruststoreError("Incorrect truststore password", code="truststore_invalid_password")
+
+
+def _legacy_encryption_error() -> TruststoreError:
+    return TruststoreError(
+        "Truststore uses an encryption algorithm that is not supported (typically legacy "
+        "RC2 PKCS12 from an old Java keytool); re-export it with modern (AES) encryption "
+        "or as PEM/JKS",
+        code="truststore_unrecognized_format",
+    )
+
+
+def _legacy_provider_available() -> bool:
+    # cryptography has no public API for this. If the private flag ever goes away, assume the
+    # provider is loaded, which keeps the old "incorrect password" answer.
+    return bool(getattr(rust_openssl, "_legacy_provider_loaded", True))
+
+
+# DER contents of the OIDs read below. The legacy PBEs are RFC 7292 appendix C's
+# pbeWithSHAAnd{128,40}BitRC4 (.1, .2) and pbeWithSHAAnd{128,40}BitRC2-CBC (.5, .6): OpenSSL 3
+# only has RC2 and RC4 in its legacy provider. 3-key 3DES (.3, the old Java default) works without.
+_OID_DATA = bytes.fromhex("2a864886f70d010701")  # 1.2.840.113549.1.7.1
+_OID_ENCRYPTED_DATA = bytes.fromhex("2a864886f70d010706")  # 1.2.840.113549.1.7.6
+_OID_SHROUDED_KEY_BAG = bytes.fromhex("2a864886f70d010c0a0102")  # 1.2.840.113549.1.12.10.1.2
+_LEGACY_PBE_OIDS = frozenset(
+    bytes.fromhex("2a864886f70d010c01") + bytes([n])  # 1.2.840.113549.1.12.1.n
+    for n in (1, 2, 5, 6)
+)
+_SEQUENCE, _OCTET_STRING, _OID, _EXPLICIT_0 = 0x30, 0x04, 0x06, 0xA0
+
+
+def _uses_legacy_pbe(data: bytes) -> bool:
+    """Whether a PKCS12 encrypts its certificates or keys with RC2/RC4, read without decrypting.
+
+    Walks PFX -> AuthenticatedSafe -> each ContentInfo, taking the algorithm of every
+    EncryptedData and every shrouded key bag (RFC 7292). Anything unparseable counts as "no".
+    """
+    try:
+        _, auth_safe = _der_items(_der_one(data, _SEQUENCE))[:2]
+        content_type, wrapped = _der_items(_der_expect(auth_safe, _SEQUENCE))[:2]
+        if content_type != (_OID, _OID_DATA):
+            return False
+        safe = _der_one(_der_one(_der_expect(wrapped, _EXPLICIT_0), _OCTET_STRING), _SEQUENCE)
+        return any(oid in _LEGACY_PBE_OIDS for oid in _pbe_oids(safe))
+    except (ValueError, IndexError):
+        return False
+
+
+def _pbe_oids(authenticated_safe: bytes) -> Iterator[bytes]:
+    for item in _der_items(authenticated_safe):
+        content_type, wrapped = _der_items(_der_expect(item, _SEQUENCE))[:2]
+        content = _der_items(_der_expect(wrapped, _EXPLICIT_0), limit=1)[0]
+        if content_type == (_OID, _OID_ENCRYPTED_DATA):
+            # EncryptedData ::= SEQUENCE { version, EncryptedContentInfo ::= SEQUENCE {
+            #   contentType, contentEncryptionAlgorithm, [0] encryptedContent } }
+            encrypted_content_info = _der_items(_der_expect(content, _SEQUENCE))[1]
+            algorithm = _der_items(_der_expect(encrypted_content_info, _SEQUENCE))[1]
+            yield _algorithm_oid(algorithm)
+        elif content_type == (_OID, _OID_DATA):
+            safe_contents = _der_one(_der_expect(content, _OCTET_STRING), _SEQUENCE)
+            for bag in _der_items(safe_contents):
+                bag_id, bag_value = _der_items(_der_expect(bag, _SEQUENCE))[:2]
+                if bag_id == (_OID, _OID_SHROUDED_KEY_BAG):
+                    # EncryptedPrivateKeyInfo ::= SEQUENCE { encryptionAlgorithm, encryptedData }
+                    shrouded = _der_one(_der_expect(bag_value, _EXPLICIT_0), _SEQUENCE)
+                    yield _algorithm_oid(_der_items(shrouded)[0])
+
+
+def _algorithm_oid(algorithm: tuple[int, bytes]) -> bytes:
+    return _der_expect(_der_items(_der_expect(algorithm, _SEQUENCE))[0], _OID)
+
+
+def _der_expect(item: tuple[int, bytes], tag: int) -> bytes:
+    if item[0] != tag:
+        raise ValueError("unexpected DER tag")
+    return item[1]
+
+
+def _der_one(data: bytes, tag: int) -> bytes:
+    """Contents of the first DER element in `data`, which must have `tag`."""
+    return _der_expect(_der_items(data, limit=1)[0], tag)
+
+
+def _der_items(data: bytes, *, limit: int | None = None) -> list[tuple[int, bytes]]:
+    """Split concatenated DER elements into (tag, contents) pairs; ValueError if malformed."""
+    items: list[tuple[int, bytes]] = []
+    pos = 0
+    while pos < len(data) and (limit is None or len(items) < limit):
+        if len(data) - pos < 2 or data[pos] & 0x1F == 0x1F:  # multi-byte tags never occur here
+            raise ValueError("truncated or unsupported DER")
+        tag, length = data[pos], data[pos + 1]
+        pos += 2
+        if length & 0x80:  # long form; 0x80 alone is BER's indefinite length, not DER
+            size = length & 0x7F
+            if not 1 <= size <= 4 or len(data) - pos < size:
+                raise ValueError("unsupported DER length")
+            length = int.from_bytes(data[pos : pos + size], "big")
+            pos += size
+        if len(data) - pos < length:
+            raise ValueError("truncated DER")
+        items.append((tag, data[pos : pos + length]))
+        pos += length
+    if not items:
+        raise ValueError("empty DER")
+    return items
