@@ -1,5 +1,6 @@
 import base64
 import datetime as dt
+import os
 import subprocess
 import sys
 import textwrap
@@ -12,6 +13,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.serialization import pkcs12
 
+from kafka_web.config import truststore
 from kafka_web.config.truststore import (
     CertSummary,
     TruststoreError,
@@ -449,6 +451,108 @@ def test_pkcs12_with_unsupported_legacy_encryption(monkeypatch):
     assert exc.value.code == "truststore_unrecognized_format"
     assert "AES" in exc.value.message
     assert exc.value.field == "truststore"
+
+
+def test_pkcs12_with_legacy_rc2_encryption_and_wrong_password():
+    # With the legacy provider loaded, an RC2 file that fails to open has a wrong password.
+    with pytest.raises(TruststoreError) as exc:
+        truststore_to_pem(_RC2_PKCS12.read_bytes(), "wrong")
+
+    assert exc.value.code == "truststore_invalid_password"
+
+
+def _pkcs12_with(cert: x509.Certificate, password: str, pbe: pkcs12.PBES) -> bytes:
+    encryption = (
+        serialization.PrivateFormat.PKCS12.encryption_builder()
+        .key_cert_algorithm(pbe)
+        .build(password.encode())
+    )
+    return pkcs12.serialize_key_and_certificates(
+        name=None, key=None, cert=None, cas=[cert], encryption_algorithm=encryption
+    )
+
+
+# CRYPTOGRAPHY_OPENSSL_NO_LEGACY only applies when cryptography is first imported, so these run in
+# a fresh interpreter. It prints the error code and message, or "converted".
+_CONVERT_IN_SUBPROCESS = textwrap.dedent(
+    """
+    import sys
+    from pathlib import Path
+
+    from kafka_web.config.truststore import TruststoreError, truststore_to_pem
+
+    try:
+        truststore_to_pem(Path(sys.argv[1]).read_bytes(), sys.argv[2] or None)
+    except TruststoreError as exc:
+        print(exc.code)
+        print(exc.message)
+    else:
+        print("converted")
+    """
+)
+
+
+def _convert_in_subprocess(path: Path, password: str, *, no_legacy: bool) -> list[str]:
+    env = {k: v for k, v in os.environ.items() if k != "CRYPTOGRAPHY_OPENSSL_NO_LEGACY"}
+    if no_legacy:
+        env["CRYPTOGRAPHY_OPENSSL_NO_LEGACY"] = "1"
+    result = subprocess.run(
+        [sys.executable, "-c", _CONVERT_IN_SUBPROCESS, str(path), password],
+        cwd=_BACKEND_DIR,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.splitlines()
+
+
+def test_pkcs12_rc2_without_legacy_provider_says_legacy_encryption_not_wrong_password():
+    # Without OpenSSL's legacy provider, cryptography raises the same "Invalid password or PKCS12
+    # data" ValueError for an RC2 file whatever the password; the user must be told to re-export.
+    lines = _convert_in_subprocess(_RC2_PKCS12, "changeit", no_legacy=True)
+
+    assert lines[0] == "truststore_unrecognized_format"
+    assert "RC2" in lines[1]
+    assert "AES" in lines[1]
+
+
+# 3DES is the old Java keytool default; unlike RC2 it needs no legacy provider.
+@pytest.mark.parametrize(
+    "pbe",
+    [pkcs12.PBES.PBESv2SHA256AndAES256CBC, pkcs12.PBES.PBESv1SHA1And3KeyTripleDESCBC],
+    ids=["aes", "3des"],
+)
+@pytest.mark.parametrize("no_legacy", [False, True], ids=["legacy", "no-legacy"])
+def test_pkcs12_modern_wrong_password_is_invalid_password_with_or_without_legacy_provider(
+    certs, tmp_path, no_legacy, pbe
+):
+    store = tmp_path / "truststore.p12"
+    store.write_bytes(_pkcs12_with(certs.ca_cert, "changeit", pbe))
+
+    assert _convert_in_subprocess(store, "wrong", no_legacy=no_legacy)[0] == (
+        "truststore_invalid_password"
+    )
+    assert _convert_in_subprocess(store, "changeit", no_legacy=no_legacy) == ["converted"]
+
+
+def test_pkcs12_rc2_still_converts_in_a_default_subprocess():
+    assert _convert_in_subprocess(_RC2_PKCS12, "changeit", no_legacy=False) == ["converted"]
+
+
+def test_pkcs12_rc2_truncations_without_legacy_provider_are_truststore_errors(monkeypatch):
+    # The legacy-PBE check parses untrusted bytes; it must never raise anything but TruststoreError.
+    monkeypatch.setattr(truststore, "_legacy_provider_available", lambda: False)
+    data = _RC2_PKCS12.read_bytes()
+
+    for cut in range(1, len(data)):
+        try:
+            truststore_to_pem(data[:cut], "changeit")
+        except TruststoreError:
+            continue
+        except Exception as exc:
+            pytest.fail(f"truncation at {cut} leaked {exc!r}")
 
 
 def test_pem_with_only_trusted_certificate_blocks_says_how_to_fix_it(certs):
