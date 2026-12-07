@@ -3,19 +3,15 @@
 from __future__ import annotations
 
 import logging
-import os
-import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from confluent_kafka import KafkaError, Producer
 from confluent_kafka.admin import AdminClient
 
-from kafka_web.config.models import ClusterConfig, ClusterInput
 from kafka_web.config.store import ClusterStore
 from kafka_web.errors import AppError, Conflict
 from kafka_web.kafka.client_config import admin_config, base_config, producer_config
@@ -101,18 +97,6 @@ class _ReportedErrors:
     def snapshot(self) -> list[KafkaError]:
         with self._lock:
             return list(self._latest.values())
-
-
-def _write_temp_pem(pem: str) -> Path:
-    fd, name = tempfile.mkstemp(prefix="kafka-web-test-", suffix=".pem")  # mode 0600
-    path = Path(name)
-    try:
-        with os.fdopen(fd, "w", encoding="ascii") as handle:
-            handle.write(pem)
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise
-    return path
 
 
 class ConnectionRegistry:
@@ -234,27 +218,10 @@ class ConnectionRegistry:
             ca_location=self._store.truststore_path(cfg),
         )
 
-    def test(self, inp: ClusterInput, existing: ClusterConfig | None) -> None:
-        """Run the connectivity check from unsaved form values with a throwaway admin client.
-
-        Blank secrets / truststore fall back to those stored for `existing` (the edit form).
-        """
-        cfg, pem, password = self._store.materialize(inp, existing=existing)
-        if cfg.uses_sasl and password is None:
-            password = self._stored_password(existing)
-        temp_pem: Path | None = None
-        try:
-            ca_location: Path | None = None
-            if cfg.uses_tls:
-                if pem is not None:
-                    ca_location = temp_pem = _write_temp_pem(pem)
-                else:
-                    ca_location = self._stored_truststore(existing)
-            conf = base_config(cfg, sasl_password=password, ca_location=ca_location)
-            self._connected_admin(conf)
-        finally:
-            if temp_pem is not None:
-                temp_pem.unlink(missing_ok=True)
+    def probe(self, conf: dict[str, str]) -> None:
+        """Run the connectivity check for `conf` with a throwaway admin client; nothing is kept
+        and no connection is cached."""
+        self._connected_admin(conf)
 
     # --- internals ----------------------------------------------------------------------------
 
@@ -307,15 +274,3 @@ class ConnectionRegistry:
             admin.poll(0)  # serve the queued error events into `reported`
             raise explain_connect_failure(exc, reported.snapshot()) from None
         return admin
-
-    def _stored_password(self, existing: ClusterConfig | None) -> str:
-        password = self._store.sasl_password(existing) if existing is not None else None
-        if password is None:
-            raise Conflict("SASL password missing from keyring", code="cluster_unusable")
-        return password
-
-    def _stored_truststore(self, existing: ClusterConfig | None) -> Path:
-        path = self._store.truststore_path(existing) if existing is not None else None
-        if path is None or self._store.truststore_summary(existing) is None:
-            raise Conflict("Stored truststore is missing or unreadable", code="cluster_unusable")
-        return path

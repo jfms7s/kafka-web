@@ -6,9 +6,27 @@ other services go through it to change a cluster, so the rule "editing or deleti
 closes its connection and stops its live streams" lives in one place.
 """
 
+import os
+import tempfile
+from pathlib import Path
+
 from kafka_web.config.models import ClusterConfig, ClusterInput
 from kafka_web.config.store import ClusterStore
+from kafka_web.errors import Conflict
+from kafka_web.kafka.client_config import base_config
 from kafka_web.kafka.registry import ConnectionRegistry
+
+
+def _write_temp_pem(pem: str) -> Path:
+    fd, name = tempfile.mkstemp(prefix="kafka-web-test-", suffix=".pem")  # mode 0600
+    path = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as handle:
+            handle.write(pem)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path
 
 
 class ClusterManager:
@@ -35,3 +53,39 @@ class ClusterManager:
         self._registry.disconnect(name)
         self._store.delete(name)
         self._registry.disconnect(name)  # see update()
+
+    def test(self, inp: ClusterInput, existing_name: str | None) -> None:
+        """Run the connectivity check from unsaved form values with a throwaway admin client.
+
+        Blank secrets / truststore fall back to those stored for the cluster `existing_name`
+        (the edit form). Saves nothing and leaves open connections alone.
+        """
+        existing = self._store.get(existing_name) if existing_name else None
+        cfg, pem, password = self._store.materialize(inp, existing=existing)
+        if cfg.uses_sasl and password is None:
+            password = self._stored_password(existing)
+        temp_pem: Path | None = None
+        try:
+            ca_location: Path | None = None
+            if cfg.uses_tls:
+                if pem is not None:
+                    ca_location = temp_pem = _write_temp_pem(pem)
+                else:
+                    ca_location = self._stored_truststore(existing)
+            conf = base_config(cfg, sasl_password=password, ca_location=ca_location)
+            self._registry.probe(conf)
+        finally:
+            if temp_pem is not None:
+                temp_pem.unlink(missing_ok=True)
+
+    def _stored_password(self, existing: ClusterConfig | None) -> str:
+        password = self._store.sasl_password(existing) if existing is not None else None
+        if password is None:
+            raise Conflict("SASL password missing from keyring", code="cluster_unusable")
+        return password
+
+    def _stored_truststore(self, existing: ClusterConfig | None) -> Path:
+        path = self._store.truststore_path(existing) if existing is not None else None
+        if path is None or self._store.truststore_summary(existing) is None:
+            raise Conflict("Stored truststore is missing or unreadable", code="cluster_unusable")
+        return path

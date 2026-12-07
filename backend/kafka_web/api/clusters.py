@@ -58,10 +58,10 @@ def create_cluster(
 
 @router.post("/clusters/test")
 def test_connection(
-    inp: ClusterInput, store: StoreDep, registry: RegistryDep, existing: str | None = None
+    inp: ClusterInput, clusters: ClusterManagerDep, existing: str | None = None
 ) -> ConnectionTestResult:
     """Connectivity check from unsaved form values; `existing` supplies blank secrets (edit)."""
-    registry.test(inp, store.get(existing) if existing else None)
+    clusters.test(inp, existing)
     return ConnectionTestResult(ok=True)
 
 

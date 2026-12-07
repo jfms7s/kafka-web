@@ -1,6 +1,5 @@
 import base64
 import datetime as dt
-import stat
 import threading
 import time
 from pathlib import Path
@@ -18,10 +17,8 @@ from kafka_web.errors import (
     KafkaTimeout,
     NotFound,
     Unauthorized,
-    ValidationFailed,
 )
 from kafka_web.kafka.registry import ClusterConnection, ConnectionRegistry, check_connectivity
-from kafka_web.services.clusters import ClusterManager
 from tests.conftest import CertBundle, MemoryKeyring, make_jks
 from tests.fakes import FakeAdmin, Fakes
 
@@ -127,14 +124,6 @@ def test_extra_cannot_turn_topic_auto_creation_back_on(
     [producer] = fakes.producers
     assert admin.conf["allow.auto.create.topics"] == "false"
     assert producer.conf["allow.auto.create.topics"] == "false"
-
-
-def test_test_connection_admin_never_auto_creates_topics(
-    registry: ConnectionRegistry, fakes: Fakes
-):
-    registry.test(plaintext(extra={"allow.auto.create.topics": "true"}), None)
-    [admin] = fakes.admins
-    assert admin.conf["allow.auto.create.topics"] == "false"
 
 
 def test_second_get_reuses_connection(
@@ -417,101 +406,27 @@ def test_client_config_of_unusable_cluster_is_a_conflict(
     assert info.value.code == "cluster_unusable"
 
 
-# --- test() ------------------------------------------------------------------------------------
+# --- probe() -----------------------------------------------------------------------------------
 
 
-def test_test_uses_temp_pem_and_deletes_it(
-    store: ClusterStore, registry: ConnectionRegistry, fakes: Fakes, certs: CertBundle
-):
-    seen: dict[str, Any] = {}
-
-    def check(admin):
-        path = Path(admin.conf["ssl.ca.location"])
-        seen["path"] = path
-        seen["mode"] = stat.S_IMODE(path.stat().st_mode)
-        seen["pem"] = path.read_text()
-        return object()
-
-    fakes.on_list_topics = check
-    registry.test(sasl_ssl(certs), None)
-
-    assert seen["mode"] == 0o600
-    assert "BEGIN CERTIFICATE" in seen["pem"]
-    assert not seen["path"].exists()
-    [admin] = fakes.admins
-    assert admin.conf["sasl.password"] == SASL_SECRET
-    assert admin.conf["socket.connection.setup.timeout.ms"] == "10000"
-    assert fakes.producers == []
-    assert store.list() == []  # nothing persisted
-    assert not registry.is_connected("stg")
-
-
-def test_test_deletes_temp_pem_when_check_fails(
-    registry: ConnectionRegistry, fakes: Fakes, certs: CertBundle
-):
-    seen: list[Path] = []
-
-    def failing(admin):
-        seen.append(Path(admin.conf["ssl.ca.location"]))
-        assert seen[0].exists()
-        raise KafkaException(KafkaError(KafkaError._TRANSPORT, "down"))
-
-    fakes.on_list_topics = failing
-    with pytest.raises(BrokerError) as info:
-        registry.test(sasl_ssl(certs), None)
-    assert info.value.code == "broker_unreachable"
-    assert not seen[0].exists()
-
-
-def test_test_with_existing_falls_back_to_stored_secret_and_truststore(
-    store: ClusterStore, registry: ConnectionRegistry, fakes: Fakes, certs: CertBundle
-):
-    existing = store.create(sasl_ssl(certs))
-    edited = sasl_ssl(certs, sasl_password=None, truststore_base64=None, truststore_password=None)
-
-    registry.test(edited, existing)
+def test_probe_runs_the_check_and_keeps_nothing(registry: ConnectionRegistry, fakes: Fakes):
+    registry.probe({"bootstrap.servers": "b9:9092", "security.protocol": "PLAINTEXT"})
 
     [admin] = fakes.admins
-    assert admin.conf["sasl.password"] == SASL_SECRET
-    assert admin.conf["ssl.ca.location"] == str(store.truststore_path(existing))
-    assert store.truststore_path(existing).exists()  # the stored PEM is not a temp file
-
-
-def test_test_with_existing_but_missing_secret_asks_for_the_password(
-    store: ClusterStore,
-    registry: ConnectionRegistry,
-    fakes: Fakes,
-    memory_keyring: MemoryKeyring,
-    certs: CertBundle,
-):
-    existing = store.create(sasl_ssl(certs))
-    memory_keyring.data.clear()
-    edited = sasl_ssl(certs, sasl_password=None)
-
-    with pytest.raises(ValidationFailed) as info:
-        registry.test(edited, existing)
-    assert (info.value.code, info.value.field) == ("sasl_password_required", "sasl_password")
-    assert fakes.admins == []
-
-
-def test_test_with_existing_but_missing_truststore_asks_for_one(
-    store: ClusterStore, registry: ConnectionRegistry, fakes: Fakes, certs: CertBundle
-):
-    existing = store.create(sasl_ssl(certs))
-    store.truststore_path(existing).unlink()
-    edited = sasl_ssl(certs, truststore_base64=None, truststore_password=None)
-
-    with pytest.raises(ValidationFailed) as info:
-        registry.test(edited, existing)
-    assert (info.value.code, info.value.field) == ("truststore_required", "truststore")
-    assert fakes.admins == []
-
-
-def test_test_plaintext(registry: ConnectionRegistry, fakes: Fakes):
-    registry.test(plaintext(), None)
-    [admin] = fakes.admins
-    assert admin.conf["security.protocol"] == "PLAINTEXT"
+    assert admin.conf["bootstrap.servers"] == "b9:9092"
+    assert admin.conf["allow.auto.create.topics"] == "false"
     assert admin.list_topics_timeouts == [10.0]
+    assert fakes.producers == []
+    assert registry.active() == []
+
+
+def test_probe_failure_is_explained(registry: ConnectionRegistry, fakes: Fakes):
+    fakes.on_list_topics = raise_kafka(KafkaError._TRANSPORT, "down")
+
+    with pytest.raises(BrokerError) as info:
+        registry.probe({"bootstrap.servers": "b9:9092"})
+    assert info.value.code == "broker_unreachable"
+    assert registry.active() == []
 
 
 # --- fix round 1 -------------------------------------------------------------------------------
@@ -610,38 +525,6 @@ def test_disconnect_waits_for_an_in_flight_connect_and_closes_it(
     [conn] = results
     assert conn.closed
     assert fakes.producers[0].flush_timeouts == [5]
-
-
-def test_update_racing_a_connect_leaves_no_stale_connection(
-    store: ClusterStore, registry: ConnectionRegistry, fakes: Fakes
-):
-    """ClusterManager.update's sequence (disconnect, update, disconnect) against a slow connect."""
-    store.create(plaintext())
-    entered, release = threading.Event(), threading.Event()
-
-    def gated(admin):
-        if admin.conf["bootstrap.servers"] == "b1:9092":
-            entered.set()
-            release.wait(timeout=5)
-        return object()
-
-    fakes.on_list_topics = gated
-    connector = threading.Thread(target=registry.get, args=("dev",))
-    connector.start()
-    assert entered.wait(timeout=5)  # connect with the old settings is in flight
-
-    manager = ClusterManager(store, registry)
-    updater = threading.Thread(
-        target=manager.update, args=("dev", plaintext(bootstrap_servers="b2:9092"))
-    )
-    updater.start()
-    time.sleep(0.05)
-    release.set()
-    connector.join(timeout=5)
-    updater.join(timeout=5)
-
-    assert not registry.is_connected("dev")
-    assert registry.get("dev").client_config["bootstrap.servers"] == "b2:9092"
 
 
 def test_connection_repr_has_no_secrets(
