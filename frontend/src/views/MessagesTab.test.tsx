@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Schema } from '../test/api'
 import { mockVirtualLayout } from '../test/layout'
 import { MessagesTab } from './MessagesTab'
 
@@ -13,15 +14,15 @@ const config = {
     { id: 1, leader: 1, replicas: [1], isr: [1] },
   ],
   entries: [],
-}
+} satisfies Schema<'TopicConfigView'>
 
 const text = (data: string, json?: unknown) => ({
   encoding: 'utf-8',
   data,
   is_json: json !== undefined,
   json_value: json ?? null,
-})
-const NULL = { encoding: 'null', data: null, is_json: false, json_value: null }
+}) satisfies Schema<'Decoded'>
+const NULL = { encoding: 'null', data: null, is_json: false, json_value: null } satisfies Schema<'Decoded'>
 
 const messages = [
   {
@@ -51,7 +52,7 @@ const messages = [
     value: NULL,
     headers: [],
   },
-]
+] satisfies Schema<'MessageView'>[]
 
 let fetchMock: ReturnType<typeof vi.fn<(request: Request) => Promise<Response>>>
 
@@ -59,7 +60,7 @@ function setup(respond?: (url: URL) => Response) {
   fetchMock = vi.fn(async (request: Request) => {
     const url = new URL(request.url)
     if (url.pathname.endsWith('/config')) return Response.json(config)
-    return respond?.(url) ?? Response.json({ messages })
+    return respond?.(url) ?? Response.json({ messages } satisfies Schema<'MessageListView'>)
   })
   vi.stubGlobal('fetch', fetchMock)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -271,7 +272,7 @@ describe('MessagesTab results', () => {
   it('truncates long value previews to 120 characters', async () => {
     const long = 'x'.repeat(300)
     const user = setup(() =>
-      Response.json({ messages: [{ ...messages[0], value: text(long) }] }),
+      Response.json({ messages: [{ ...messages[0], value: text(long) }] } satisfies Schema<'MessageListView'>),
     )
     await fetchMessages(user)
 
@@ -310,7 +311,7 @@ describe('MessagesTab results', () => {
   })
 
   it('shows an empty-result message', async () => {
-    const user = setup(() => Response.json({ messages: [] }))
+    const user = setup(() => Response.json({ messages: [] } satisfies Schema<'MessageListView'>))
 
     await user.click(screen.getByRole('button', { name: 'Fetch' }))
 

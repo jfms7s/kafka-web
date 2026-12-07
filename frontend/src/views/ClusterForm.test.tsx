@@ -4,13 +4,14 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../components/Toasts'
+import { clusterView, type Schema } from '../test/api'
 import { ClusterForm } from './ClusterForm'
 
 type Handler = (request: Request) => Response | Promise<Response>
 type User = ReturnType<typeof userEvent.setup>
 let fetchMock: ReturnType<typeof vi.fn<(request: Request) => Promise<Response>>>
 
-function mockFetch(handler: Handler = () => Response.json({})) {
+function mockFetch(handler: Handler = () => Response.json(clusterView())) {
   fetchMock = vi.fn(async (request: Request) => handler(request))
   vi.stubGlobal('fetch', fetchMock)
 }
@@ -55,7 +56,7 @@ const SAVED = {
   usable: true,
   unusable_reason: null,
   connected: false,
-}
+} satisfies Schema<'ClusterView'>
 
 const editHandler: Handler = () => Response.json(SAVED)
 
@@ -306,7 +307,7 @@ describe('ClusterForm edit', () => {
 
 describe('ClusterForm saved SASL password', () => {
   it('refuses to save a SASL cluster that has no saved password and none typed', async () => {
-    mockFetch(() => Response.json({ ...SAVED, has_sasl_password: false }))
+    mockFetch(() => Response.json({ ...SAVED, has_sasl_password: false } satisfies Schema<'ClusterView'>))
     const user = renderForm('/clusters/stg-eu/edit')
     const password = await screen.findByLabelText('SASL password')
     expect(password).not.toHaveAttribute('placeholder', expect.stringMatching(/leave blank/i))
@@ -322,7 +323,7 @@ describe('ClusterForm saved SASL password', () => {
   })
 
   it('accepts a typed password when none is saved', async () => {
-    mockFetch(() => Response.json({ ...SAVED, has_sasl_password: false }))
+    mockFetch(() => Response.json({ ...SAVED, has_sasl_password: false } satisfies Schema<'ClusterView'>))
     const user = renderForm('/clusters/stg-eu/edit')
     await user.type(await screen.findByLabelText('SASL password'), 'new-secret')
     await user.click(screen.getByRole('button', { name: 'Save' }))
@@ -341,7 +342,7 @@ describe('ClusterForm saved SASL password', () => {
         sasl_username: null,
         has_sasl_password: false,
         truststore: null,
-      }),
+      } satisfies Schema<'ClusterView'>),
     )
     const user = renderForm('/clusters/stg-eu/edit')
     await user.selectOptions(await screen.findByLabelText('Security protocol'), 'SASL_PLAINTEXT')
@@ -366,7 +367,7 @@ describe('ClusterForm saved SASL password', () => {
 describe('ClusterForm edit with a stale cache', () => {
   it('seeds the form from a fresh fetch, not from the cached cluster', async () => {
     // The cache still says read_only: false; the server (e.g. after another tab) says true.
-    mockFetch(() => Response.json({ ...SAVED, read_only: true }))
+    mockFetch(() => Response.json({ ...SAVED, read_only: true } satisfies Schema<'ClusterView'>))
     const user = renderForm('/clusters/stg-eu/edit', (client) =>
       client.setQueryData(['clusters', 'stg-eu'], { ...SAVED, read_only: false }),
     )
@@ -398,7 +399,7 @@ describe('ClusterForm edit with a stale cache', () => {
     await user.clear(env)
     await user.type(env, 'qa')
 
-    mockFetch(() => Response.json({ ...SAVED, env: 'other', read_only: true }))
+    mockFetch(() => Response.json({ ...SAVED, env: 'other', read_only: true } satisfies Schema<'ClusterView'>))
     await clientRef.current!.invalidateQueries({ queryKey: ['clusters', 'stg-eu'] })
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
@@ -409,7 +410,7 @@ describe('ClusterForm edit with a stale cache', () => {
 
 describe('ClusterForm test connection', () => {
   it('posts the form values to /api/clusters/test and shows success', async () => {
-    mockFetch(() => Response.json({ ok: true }))
+    mockFetch(() => Response.json({ ok: true } satisfies Schema<'ConnectionTestResult'>))
     const user = renderForm()
     await fillBasics(user)
     await user.click(screen.getByRole('button', { name: 'Test connection' }))
@@ -430,7 +431,7 @@ describe('ClusterForm test connection', () => {
       (user: User) => user.selectOptions(screen.getByLabelText('Security protocol'), 'SSL'),
     ],
   ])('clears a stale "Connection OK" once the %s is changed', async (_field, change) => {
-    mockFetch(() => Response.json({ ok: true }))
+    mockFetch(() => Response.json({ ok: true } satisfies Schema<'ConnectionTestResult'>))
     const user = renderForm()
     await fillBasics(user)
     await user.click(screen.getByRole('button', { name: 'Test connection' }))
@@ -442,7 +443,7 @@ describe('ClusterForm test connection', () => {
   })
 
   it('clears a stale "Connection OK" once a truststore file is chosen', async () => {
-    mockFetch(() => Response.json({ ok: true }))
+    mockFetch(() => Response.json({ ok: true } satisfies Schema<'ConnectionTestResult'>))
     const user = renderForm()
     await fillBasics(user)
     await user.selectOptions(screen.getByLabelText('Security protocol'), 'SSL')
@@ -471,7 +472,9 @@ describe('ClusterForm test connection', () => {
 
   it('passes ?existing=<name> in edit mode', async () => {
     mockFetch((request) =>
-      new URL(request.url).pathname === '/api/clusters/test' ? Response.json({ ok: true }) : Response.json(SAVED),
+      new URL(request.url).pathname === '/api/clusters/test'
+        ? Response.json({ ok: true } satisfies Schema<'ConnectionTestResult'>)
+        : Response.json(SAVED),
     )
     const user = renderForm('/clusters/stg-eu/edit')
     await screen.findByDisplayValue('b1:9094')

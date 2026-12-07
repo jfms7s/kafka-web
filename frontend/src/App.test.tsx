@@ -4,16 +4,38 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { ToastProvider } from './components/Toasts'
+import { clusterView, type Schema } from './test/api'
 
 function renderAt(path: string) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (request: Request) => {
       const path = new URL(request.url).pathname
-      if (path === '/api/status') return Response.json({ connections: [] })
-      if (path.endsWith('/topics')) return Response.json({ topics: [] })
-      if (path.endsWith('/groups')) return Response.json({ groups: [] })
-      return Response.json([])
+      if (path === '/api/status') return Response.json({ connections: [] } satisfies Schema<'StatusView'>)
+      if (path === '/api/clusters') return Response.json([] satisfies Schema<'ClusterView'>[])
+      if (path === '/api/clusters/dev') return Response.json(clusterView())
+      if (path.endsWith('/topics')) return Response.json({ topics: [] } satisfies Schema<'TopicListView'>)
+      if (path.endsWith('/config')) {
+        const config = {
+          name: 'orders',
+          replication_factor: 1,
+          partitions: [],
+          entries: [],
+        } satisfies Schema<'TopicConfigView'>
+        return Response.json(config)
+      }
+      if (path.endsWith('/groups')) return Response.json({ groups: [] } satisfies Schema<'GroupListView'>)
+      if (path.endsWith('/groups/billing')) {
+        const group = {
+          group_id: 'billing',
+          state: 'empty',
+          type: 'classic',
+          members: [],
+          offsets: [],
+        } satisfies Schema<'GroupDetailView'>
+        return Response.json(group)
+      }
+      return new Response('unexpected', { status: 500 })
     }),
   )
   render(

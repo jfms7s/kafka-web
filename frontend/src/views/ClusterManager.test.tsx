@@ -3,43 +3,29 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ClusterView } from '../api/hooks/clusters'
 import { ToastProvider } from '../components/Toasts'
+import { clusterView, type Schema } from '../test/api'
 import { ClusterManager } from './ClusterManager'
 
-const base: ClusterView = {
-  name: 'dev',
-  env: 'dev',
-  region: null,
-  bootstrap_servers: 'localhost:9092',
-  security_protocol: 'PLAINTEXT',
-  sasl_mechanism: null,
-  sasl_username: null,
-  has_sasl_password: false,
-  read_only: false,
-  extra: {},
-  truststore: null,
-  usable: true,
-  unusable_reason: null,
-  connected: false,
-}
-const idle = base
-const connected: ClusterView = { ...base, name: 'stg-eu', env: 'stg', region: 'eu-west-1', connected: true, read_only: true }
-const broken: ClusterView = {
-  ...base,
+const idle = clusterView()
+const connected = clusterView({ name: 'stg-eu', env: 'stg', region: 'eu-west-1', connected: true, read_only: true })
+const broken = clusterView({
   name: 'prd-eu',
   env: 'prd',
   usable: false,
   unusable_reason: 'Truststore file is missing',
-}
+})
 
 let fetchMock: ReturnType<typeof vi.fn<(request: Request) => Promise<Response>>>
-function setup(clusters: ClusterView[], extra?: (request: Request) => Response | undefined) {
+function setup(clusters: Schema<'ClusterView'>[], extra?: (request: Request) => Response | undefined) {
   fetchMock = vi.fn(async (request: Request) => {
     const custom = extra?.(request)
     if (custom) return custom
     if (request.method === 'GET') return Response.json(clusters)
-    return request.method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json({})
+    // POST .../connect answers with the cluster; DELETE and POST .../disconnect with 204.
+    return request.url.endsWith('/connect')
+      ? Response.json(clusterView({ connected: true }))
+      : new Response(null, { status: 204 })
   })
   vi.stubGlobal('fetch', fetchMock)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })

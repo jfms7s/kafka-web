@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Schema } from '../test/api'
 import { ConfigTab } from './ConfigTab'
 
 const config = {
@@ -36,7 +37,7 @@ const config = {
       sensitive: true,
     },
   ],
-}
+} satisfies Schema<'TopicConfigView'>
 
 let fetchMock: ReturnType<typeof vi.fn<(request: Request) => Promise<Response>>>
 function setup(respond?: () => Response) {
