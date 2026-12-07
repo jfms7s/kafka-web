@@ -6,8 +6,9 @@ from fastapi import Depends
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
+from starlette.routing import Mount
 
-from kafka_web.api.app import create_app
+from kafka_web.api.app import SpaStaticFiles, create_app
 from kafka_web.api.deps import require_confirm, writable_cluster
 from kafka_web.config.models import ClusterConfig, ClusterInput
 from kafka_web.config.secrets import SecretStore
@@ -94,6 +95,9 @@ def test_every_kafka_write_route_requires_writable_cluster(store: ClusterStore):
         if isinstance(route.original_route, APIRoute)
         for method in route.methods & UNSAFE_METHODS
     }
+    # The walk does not look inside mounted apps; only the static SPA mount may exist.
+    mounts = [route for route in app.routes if isinstance(route, Mount)]
+    assert all(isinstance(mount.app, SpaStaticFiles) for mount in mounts), "unchecked mount"
     assert unsafe.keys() >= CLUSTER_MANAGEMENT_ROUTES, "stale allowlist entry"
     guarded = {key for key, dep in unsafe.items() if _depends_on(dep, writable_cluster)}
     assert unsafe.keys() - guarded - CLUSTER_MANAGEMENT_ROUTES == set(), "unguarded write route"
