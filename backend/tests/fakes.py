@@ -533,7 +533,8 @@ class FakeGroupAdmin:
 
     `descriptions` maps group → ConsumerGroupDescription (or an exception to fail with);
     `committed` maps group → {(topic, partition): offset}; `latest` / `earliest` / `by_time` map
-    (topic, partition) → offset (`by_time` also takes a `{partition: offset}` per timestamp).
+    (topic, partition) → offset. `by_time` answers whatever timestamp is asked; `spec_calls`
+    records each lookup as (topic, partition, spec kind, timestamp or None) so tests can check it.
     A group missing from `descriptions` describes as DEAD, like a classic broker answers.
     """
 
@@ -568,7 +569,7 @@ class FakeGroupAdmin:
         self.list_offsets_errors: dict[tuple[str, int], BaseException] = {}
         self.alter_calls: list[tuple[str, list[tuple[str, int, int]]]] = []
         self.delete_calls: list[list[str]] = []
-        self.spec_calls: list[tuple[str, int, str]] = []
+        self.spec_calls: list[tuple[str, int, str, int | None]] = []
         self.kwargs_seen: list[dict[str, Any]] = []
         self.list_topics_calls: list[dict[str, Any]] = []
         self.result_timeouts: list[float | None] = []  # every `future.result(timeout=...)`
@@ -678,7 +679,7 @@ class FakeGroupAdmin:
         for tp, spec in specs.items():
             key = (tp.topic, tp.partition)
             kind = type(spec).__name__
-            self.spec_calls.append((tp.topic, tp.partition, kind))
+            self.spec_calls.append((tp.topic, tp.partition, kind, getattr(spec, "timestamp", None)))
             if key in self.list_offsets_errors:
                 out[tp] = self._future(error=self.list_offsets_errors[key])
                 continue
