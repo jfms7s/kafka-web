@@ -9,6 +9,7 @@ Layout under the config dir (directories 0700, files 0600, all writes atomic):
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import tempfile
 import threading
@@ -67,12 +68,13 @@ def _secret_value(secret: Any) -> str | None:
     return (secret.get_secret_value() if secret is not None else "") or None
 
 
-def _write_atomic(path: Path, content: str) -> None:
+def _write_atomic(path: Path, content: str | bytes) -> None:
+    data = content.encode("utf-8") if isinstance(content, str) else content
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(content)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         tmp.chmod(0o600)
@@ -82,9 +84,51 @@ def _write_atomic(path: Path, content: str) -> None:
         raise
 
 
+def _read_for_restore(path: Path, label: str) -> bytes | None:
+    """The file's bytes, or None when it does not exist (a rollback then removes it).
+
+    A file that exists but cannot be read raises ConfigFileInvalid instead: a rollback could not
+    put it back, so the caller must refuse to replace it before writing anything.
+    """
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ConfigFileInvalid(
+            f"{label} cannot be read ({exc.strerror or exc}), so it cannot be safely replaced. "
+            "Fix its permissions or remove it, then try again"
+        ) from None
+
+
+def _unusable_dir(path: Path, problem: str, exc: OSError) -> ConfigFileInvalid | None:
+    """ConfigFileInvalid for a config dir the user must change, or None for any other error."""
+    if isinstance(exc, PermissionError):
+        reason = "permission denied"
+    elif exc.errno == errno.EROFS:
+        reason = "read-only file system"
+    else:
+        return None
+    # The path is the user's own config location, not a secret.
+    return ConfigFileInvalid(
+        f"Config directory {path} {problem}: {reason}. "
+        "Use a writable directory you own, e.g. by setting KAFKA_WEB_CONFIG_DIR"
+    )
+
+
 def _ensure_private_dir(path: Path) -> None:
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path.chmod(0o700)  # mkdir's mode is masked by umask and ignored for pre-existing dirs
+    try:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as exc:  # typically a parent directory that is not writable
+        if (error := _unusable_dir(path, "cannot be created", exc)) is not None:
+            raise error from None
+        raise
+    try:
+        path.chmod(0o700)  # mkdir's mode is masked by umask and ignored for pre-existing dirs
+    except OSError as exc:  # typically a KAFKA_WEB_CONFIG_DIR owned by another user
+        if (error := _unusable_dir(path, "cannot be made private (0700)", exc)) is not None:
+            raise error from None
+        raise
 
 
 class ClusterStore:
@@ -228,11 +272,34 @@ class ClusterStore:
             clusters = self.list()
             existing = self._find(clusters, name)
             cfg, pem, password = self.materialize(inp, existing=existing)
-            if pem is not None:
-                self._write_pem(cfg.name, pem)
-            if password is not None:
-                self._secrets.set(cfg.name, "sasl_password", password)
-            self._write_yaml([cfg if c.name == name else c for c in clusters])
+            pem_path = self._pem_path(name)
+            # Snapshot what the writes below replace, so a failed YAML write can put it back.
+            old_pem = (
+                _read_for_restore(pem_path, self._pem_relpath(name)) if pem is not None else None
+            )
+            old_password = self._secrets.get(name) if password is not None else None
+            try:
+                if pem is not None:
+                    self._write_pem(name, pem)
+                if password is not None:
+                    self._secrets.set(name, "sasl_password", password)
+                self._write_yaml([cfg if c.name == name else c for c in clusters])
+            except BaseException:
+                # Best effort, and never at the cost of the original error.
+                if pem is not None:
+                    with contextlib.suppress(OSError):
+                        if old_pem is None:
+                            pem_path.unlink(missing_ok=True)
+                        else:
+                            _write_atomic(pem_path, old_pem)
+                if password is not None:
+                    # Known limitation: if this restore fails, the old YAML keeps the new password.
+                    with contextlib.suppress(KeyringUnavailable):
+                        if old_password is None:
+                            self._secrets.delete(name)
+                        else:
+                            self._secrets.set(name, "sasl_password", old_password)
+                raise
             if existing.uses_tls and not cfg.uses_tls:
                 self._pem_path(name).unlink(missing_ok=True)
             if existing.uses_sasl and not cfg.uses_sasl:

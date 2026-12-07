@@ -19,6 +19,7 @@ from kafka_web.errors import ValidationFailed
 
 _JKS_MAGICS = (b"\xfe\xed\xfe\xed", b"\xce\xce\xce\xce")
 _PEM_CERT_MARKER = re.compile(rb"-----BEGIN (?:X509 )?CERTIFICATE-----")
+_PEM_TRUSTED_MARKER = re.compile(rb"-----BEGIN TRUSTED CERTIFICATE-----")
 
 
 class TruststoreError(ValidationFailed):
@@ -46,6 +47,8 @@ def truststore_b64_to_pem(b64: str, password: str | None) -> str:
 
 def truststore_to_pem(data: bytes, password: str | None) -> str:
     password = password or None  # an empty form field means "no password"
+    if not data.strip():
+        raise TruststoreError("Truststore is empty", code="truststore_empty")
     magic = data[:4]
 
     if magic in _JKS_MAGICS:
@@ -92,7 +95,15 @@ def _certs_from_jks(data: bytes, password: str | None) -> list[x509.Certificate]
 
 
 def _certs_from_pem(data: bytes) -> list[x509.Certificate]:
+    # cryptography skips blocks with other labels, so a bundle mixing plain and OpenSSL
+    # "TRUSTED CERTIFICATE" blocks yields the plain ones; only a TRUSTED-only file needs a hint.
     if not _PEM_CERT_MARKER.search(data):
+        if _PEM_TRUSTED_MARKER.search(data):
+            raise TruststoreError(
+                "Truststore holds only OpenSSL TRUSTED CERTIFICATE blocks, which cannot be read; "
+                "re-export each as a plain certificate (openssl x509 -in in.pem -out out.pem)",
+                code="truststore_empty",
+            )
         return []
     try:
         return x509.load_pem_x509_certificates(data)
