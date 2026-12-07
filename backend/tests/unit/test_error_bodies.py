@@ -141,6 +141,14 @@ def test_cluster_model_error_names_only_the_top_level_field(client: TestClient) 
     )
 
 
+def test_cluster_model_error_on_an_empty_key_keeps_an_empty_field(client: TestClient) -> None:
+    assert_body(
+        client.post("/api/clusters", json={**DEV, "": 1}),
+        422,
+        b'{"code":"validation_failed","message":"Extra inputs are not permitted","field":""}',
+    )
+
+
 def test_cluster_model_error_raised_directly() -> None:
     with pytest.raises(ValidationFailed) as exc:
         ClusterInput.model_validate({**DEV, "name": "Bad"})
