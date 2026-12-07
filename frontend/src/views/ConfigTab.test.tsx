@@ -21,6 +21,14 @@ const config = {
       sensitive: false,
     },
     {
+      name: 'log.segment.bytes',
+      value: '536870912',
+      display_value: '512 MiB',
+      is_default: false,
+      source: 'STATIC_BROKER_CONFIG',
+      sensitive: false,
+    },
+    {
       name: 'cleanup.policy',
       value: 'delete',
       display_value: 'delete',
@@ -71,14 +79,30 @@ describe('ConfigTab', () => {
     expect(value).toHaveAttribute('title', '604800000')
   })
 
-  it('highlights non-default rows only', async () => {
+  it('highlights only the rows set on this topic', async () => {
     setup()
     await screen.findByText('retention.ms')
 
-    expect(screen.getByText('retention.ms').closest('tr')).toHaveAttribute('data-default', 'false')
-    expect(screen.getByText('cleanup.policy').closest('tr')).toHaveAttribute('data-default', 'true')
-    expect(screen.getByText('retention.ms').closest('tr')).toHaveClass('bg-amber-50')
-    expect(screen.getByText('cleanup.policy').closest('tr')).not.toHaveClass('bg-amber-50')
+    const row = (name: string) => screen.getByText(name).closest('tr')
+    expect(screen.getByText('Highlighted rows are set on this topic.')).toBeInTheDocument()
+    expect(row('retention.ms')).toHaveAttribute('data-set-on-topic', 'true')
+    expect(row('retention.ms')).toHaveClass('bg-amber-50')
+    for (const name of ['log.segment.bytes', 'cleanup.policy']) {
+      expect(row(name)).toHaveAttribute('data-set-on-topic', 'false')
+      expect(row(name)).not.toHaveClass('bg-amber-50')
+    }
+  })
+
+  it('lists the rows set on this topic first, then the rest by name', async () => {
+    setup(() => Response.json({ ...config, entries: [...config.entries].reverse() }))
+    await screen.findByText('retention.ms')
+
+    const configTable = screen.getAllByRole('table')[1]
+    const names = within(configTable)
+      .getAllByRole('row')
+      .slice(1)
+      .map((r) => within(r).getAllByRole('cell')[0].textContent)
+    expect(names).toEqual(['retention.ms', 'cleanup.policy', 'log.segment.bytes', 'secret.thing'])
   })
 
   it('hides sensitive values', async () => {
