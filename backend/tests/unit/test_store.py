@@ -912,3 +912,15 @@ def test_list_entry_with_non_allowed_extra_key_still_loads(store: ClusterStore, 
     )
     [cluster] = store.list()
     assert cluster.extra == {"queued.min.messages": "5", "fetch.max.bytes": "1"}
+
+
+def test_list_entry_with_a_bootstrap_list_the_api_rejects_still_loads(
+    store: ClusterStore, root: Path
+):
+    write_yaml(
+        root,
+        "clusters:\n"
+        "  - {name: old, env: dev, bootstrap_servers: 'PLAINTEXT://b1'}\n"
+        "  - {name: dev, env: dev, bootstrap_servers: 'b1:9092'}\n",
+    )
+    assert [c.bootstrap_servers for c in store.list()] == ["PLAINTEXT://b1", "b1:9092"]

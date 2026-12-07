@@ -207,8 +207,9 @@ def test_failed_check_is_mapped_and_not_cached(
     store.create(plaintext())
     fakes.on_list_topics = raise_kafka(KafkaError._TIMED_OUT)
 
-    with pytest.raises(KafkaTimeout):
+    with pytest.raises(BrokerError) as info:
         registry.get("dev")
+    assert info.value.code == "broker_unreachable"
     assert not registry.is_connected("dev")
     assert registry.active() == []
     assert fakes.producers == []
@@ -235,7 +236,7 @@ def test_failed_connect_frees_the_attempt_without_the_cyclic_gc(
     gc.collect()
     gc.disable()
     try:
-        with contextlib.suppress(KafkaTimeout):
+        with contextlib.suppress(BrokerError):
             registry.get("dev")
         assert len(attempts) == 1
         assert attempts[0]() is None
@@ -255,7 +256,8 @@ def test_failed_check_reports_the_cause_from_error_callbacks(
     fakes.on_list_topics = auth_failure
     with pytest.raises(Unauthorized) as info:
         registry.get("dev")
-    assert "SASL authentication error" in info.value.message
+    assert info.value.message.startswith("Authentication failed:")
+    assert "SASL authentication error" not in info.value.message
 
 
 def test_cause_survives_a_flood_of_repeated_error_events(
@@ -496,14 +498,14 @@ def test_concurrent_gets_on_a_dead_cluster_share_one_attempt(
     results = run_threads(5, lambda: registry.get("dev"))
     elapsed = time.monotonic() - started
 
-    assert all(isinstance(r, KafkaTimeout) for r in results), results
+    assert all(isinstance(r, BrokerError) for r in results), results
     assert elapsed < 2 * duration  # one shared attempt, not five serialized ones
     assert len(fakes.admins) == 1
     assert len({id(r) for r in results}) == 5  # each waiter raises its own exception object
-    assert all(r.code == "kafka_timeout" and "metadata" in r.message for r in results)
+    assert all(r.code == "broker_unreachable" for r in results)
 
     # a request arriving after the failure completes retries
-    with pytest.raises(KafkaTimeout):
+    with pytest.raises(BrokerError):
         registry.get("dev")
     assert len(fakes.admins) == 2
 

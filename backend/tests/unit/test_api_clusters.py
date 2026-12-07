@@ -577,7 +577,7 @@ def test_connect_failure_is_mapped_and_not_cached(
         raise KafkaException(KafkaError(KafkaError._TIMED_OUT, "Failed to get metadata"))
 
     fakes.on_list_topics = timeout
-    assert_error(client.post("/api/clusters/dev/connect"), 504, "kafka_timeout")
+    assert_error(client.post("/api/clusters/dev/connect"), 502, "broker_unreachable")
     assert not registry.is_connected("dev")
     assert client.get("/api/status").json() == {"connections": []}
 
@@ -644,6 +644,38 @@ def test_extra_that_loads_native_code_is_422_and_builds_no_client(
 
     assert_error(response, 422, "validation_failed", "extra")
     assert fakes.admins == []
+
+
+@pytest.mark.parametrize("servers", ["b1:0", "10.0.0.1", "b1:9092,", "PLAINTEXT://b1:9092"])
+def test_create_update_and_test_refuse_a_bad_bootstrap_list_and_build_no_client(
+    client: TestClient, fakes: Fakes, servers: str
+):
+    assert client.post("/api/clusters", json=plaintext_body()).status_code == 201
+    admins_before = len(fakes.admins)
+
+    for response in (
+        client.post("/api/clusters/test", json=plaintext_body(bootstrap_servers=servers)),
+        client.post("/api/clusters", json=plaintext_body("other", bootstrap_servers=servers)),
+        client.put("/api/clusters/dev", json=plaintext_body(bootstrap_servers=servers)),
+    ):
+        assert_error(response, 422, "validation_failed", "bootstrap_servers")
+    assert len(fakes.admins) == admins_before
+
+
+def test_test_connection_failure_gives_no_host_level_detail(client: TestClient, fakes: Fakes):
+    def refused(admin):
+        admin.conf["error_cb"](
+            KafkaError(KafkaError._TRANSPORT, "Connect to ipv4#10.0.0.7:22 failed: refused")
+        )
+        raise KafkaException(KafkaError(KafkaError._TRANSPORT, "Failed to get metadata"))
+
+    fakes.on_list_topics = refused
+    response = client.post("/api/clusters/test", json=plaintext_body())
+
+    body = assert_error(response, 502, "broker_unreachable")
+    assert body["message"].startswith("Cannot connect to the brokers")
+    assert "10.0.0.7" not in body["message"]
+    assert "refused" not in body["message"]
 
 
 @pytest.mark.parametrize(
