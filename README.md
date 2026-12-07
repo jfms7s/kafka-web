@@ -66,10 +66,14 @@ The server binds `127.0.0.1` only. Open <http://127.0.0.1:8000> (prod) or <http:
 ## Configuration
 
 Clusters are stored in `~/.config/kafka-web/clusters.yaml` (directory `0700`, files `0600`); it holds
-no secrets and can be edited by hand. A hand edit takes effect the next time the cluster
-connects, for every view (topics, groups, publish, snapshot and live stream alike): an open
-connection keeps the settings it was opened with, so press Disconnect on the cluster or restart
-kafka-web to apply it. Edits made in the UI apply at once, because saving closes the connection.
+no secrets and can be edited by hand. A hand edit of the Kafka settings (bootstrap servers,
+security, SASL, truststore, `extra`) takes effect the next time the cluster connects, for every
+view (topics, groups, publish, snapshot and live stream alike): an open connection keeps the
+settings it was opened with, so press Disconnect on the cluster or restart kafka-web to apply it.
+Three things follow the file at once instead: the `read_only` flag (the write guard reads it on
+every request, so a hand edit to `read_only: false` allows writes immediately), and the cluster
+list and status panel, which show the file's values even while a connection still uses the old
+ones. Edits made in the UI apply at once, because saving closes the connection.
 Set `KAFKA_WEB_CONFIG_DIR` to use another directory, e.g. for
 a scratch run:
 

@@ -387,7 +387,7 @@ def test_connection_close_sets_events_and_flushes(fakes: Fakes):
     assert conn.streams == set()
 
 
-# --- client_config -----------------------------------------------------------------------------
+# --- _client_config (used by _open only) ---------------------------------------------------------
 
 
 def test_client_config_does_not_open_a_connection(
