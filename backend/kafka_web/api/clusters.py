@@ -72,20 +72,18 @@ def get_cluster(name: str, store: StoreDep, registry: RegistryDep) -> ClusterVie
 
 @router.put("/clusters/{name}")
 def update_cluster(
-    name: str, inp: ClusterInput, store: StoreDep, registry: RegistryDep
+    name: str,
+    inp: ClusterInput,
+    clusters: ClusterManagerDep,
+    store: StoreDep,
+    registry: RegistryDep,
 ) -> ClusterView:
-    store.materialize(inp, existing=store.get(name))  # reject invalid edits before disturbing
-    registry.disconnect(name)  # closes the connection and stops its live streams
-    cfg = store.update(name, inp)
-    registry.disconnect(name)  # a connect racing the update may have cached the old settings
-    return _view(cfg, store, registry)
+    return _view(clusters.update(name, inp), store, registry)
 
 
 @router.delete("/clusters/{name}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_cluster(name: str, store: StoreDep, registry: RegistryDep) -> Response:
-    registry.disconnect(name)
-    store.delete(name)
-    registry.disconnect(name)  # see update_cluster
+def delete_cluster(name: str, clusters: ClusterManagerDep) -> Response:
+    clusters.delete(name)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

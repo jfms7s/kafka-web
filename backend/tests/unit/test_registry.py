@@ -21,6 +21,7 @@ from kafka_web.errors import (
     ValidationFailed,
 )
 from kafka_web.kafka.registry import ClusterConnection, ConnectionRegistry, check_connectivity
+from kafka_web.services.clusters import ClusterManager
 from tests.conftest import CertBundle, MemoryKeyring, make_jks
 from tests.fakes import FakeAdmin, Fakes
 
@@ -614,7 +615,7 @@ def test_disconnect_waits_for_an_in_flight_connect_and_closes_it(
 def test_update_racing_a_connect_leaves_no_stale_connection(
     store: ClusterStore, registry: ConnectionRegistry, fakes: Fakes
 ):
-    """The PUT handler's sequence (disconnect, update, disconnect) against a slow connect."""
+    """ClusterManager.update's sequence (disconnect, update, disconnect) against a slow connect."""
     store.create(plaintext())
     entered, release = threading.Event(), threading.Event()
 
@@ -629,12 +630,10 @@ def test_update_racing_a_connect_leaves_no_stale_connection(
     connector.start()
     assert entered.wait(timeout=5)  # connect with the old settings is in flight
 
-    def put():
-        registry.disconnect("dev")
-        store.update("dev", plaintext(bootstrap_servers="b2:9092"))
-        registry.disconnect("dev")
-
-    updater = threading.Thread(target=put)
+    manager = ClusterManager(store, registry)
+    updater = threading.Thread(
+        target=manager.update, args=("dev", plaintext(bootstrap_servers="b2:9092"))
+    )
     updater.start()
     time.sleep(0.05)
     release.set()
