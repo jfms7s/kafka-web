@@ -1,20 +1,28 @@
 """Snapshot consumption (spec §3): read a bounded batch of messages from a topic and return it.
 
 Each call owns a short-lived consumer that uses `assign()` only: it never subscribes, never
-commits and never joins a group, so browsing leaves no consumer group behind.
+commits and never joins a group, so browsing leaves no consumer group behind. The setup helpers it
+shares with the live stream live in `kafka/consumer.py`.
 """
 
 import contextlib
 import logging
 import time
 from collections.abc import Callable
-from typing import Any, Protocol
+from typing import Any
 
 from confluent_kafka import Consumer, KafkaError, TopicPartition
 from pydantic import BaseModel, Field
 
-from kafka_web.errors import KafkaTimeout, NotFound, ValidationFailed
 from kafka_web.kafka.client_config import consumer_config
+from kafka_web.kafka.consumer import (
+    SETUP_BUDGET_S,
+    Budget,
+    fetch_watermarks,
+    lookup_timestamp_offsets,
+    partition_ids,
+    validate_start,
+)
 from kafka_web.kafka.errors import call_with_timeout, map_kafka_exception
 from kafka_web.services.decode import MessageView, to_message_view
 from kafka_web.services.offsets import (
@@ -26,10 +34,6 @@ from kafka_web.services.offsets import (
     plan_start_offsets,
 )
 
-CALL_TIMEOUT_S = 10.0  # one metadata, watermark or offsets-for-times call
-# All setup calls together (metadata + watermarks + offsets-for-times) share this budget; the
-# collection window (`params.timeout`) starts afterwards, so worst case is about 10 s + timeout.
-SETUP_BUDGET_S = 10.0
 POLL_SLICE_S = 0.5  # longest single poll: keeps the deadline check responsive
 
 logger = logging.getLogger(__name__)
@@ -45,94 +49,6 @@ class SnapshotParams(BaseModel):
     # (-1 latest, -2 earliest, -3 max timestamp), not times.
     timestamp: int | None = Field(None, ge=0, le=INT64_MAX)
     partition: int | None = Field(None, le=INT32_MAX)
-
-
-class StartParams(Protocol):
-    """The start-position fields shared by snapshot and live-stream parameters."""
-
-    @property
-    def start(self) -> str: ...
-    @property
-    def offset(self) -> int | None: ...
-    @property
-    def timestamp(self) -> int | None: ...
-    @property
-    def partition(self) -> int | None: ...
-
-
-def validate_start(params: StartParams) -> None:
-    """Cross-field rules pydantic field constraints cannot express (422 with the field)."""
-    if params.start == "offset":
-        if params.partition is None:
-            raise ValidationFailed("start=offset requires a partition", field="partition")
-        if params.offset is None:
-            raise ValidationFailed("start=offset requires an offset", field="offset")
-    if params.start == "timestamp" and params.timestamp is None:
-        raise ValidationFailed("start=timestamp requires a timestamp", field="timestamp")
-
-
-class Budget:
-    """A deadline that several blocking calls draw from."""
-
-    def __init__(self, duration: float, clock: Callable[[], float]):
-        self._clock = clock
-        self.deadline = clock() + duration
-
-    def remaining(self) -> float:
-        return self.deadline - self._clock()
-
-    def call_timeout(self) -> float:
-        """Timeout for one blocking call: its own cap, or what is left if that is less."""
-        remaining = self.remaining()
-        if remaining <= 0:
-            raise KafkaTimeout("Kafka did not answer the setup calls in time")
-        return min(CALL_TIMEOUT_S, remaining)
-
-
-def partition_ids(consumer: Consumer, topic: str, wanted: int | None, budget: Budget) -> list[int]:
-    wait = budget.call_timeout()
-    metadata = call_with_timeout(lambda: consumer.list_topics(topic, timeout=wait))
-    found = metadata.topics.get(topic)
-    if found is not None and found.error is not None:
-        raise map_kafka_exception(found.error)
-    if found is None or not found.partitions:
-        raise NotFound(f"Topic {topic!r} does not exist", code="topic_not_found")
-    if wanted is None:
-        return sorted(found.partitions)
-    if wanted not in found.partitions:
-        raise ValidationFailed(f"Topic {topic!r} has no partition {wanted}", field="partition")
-    return [wanted]
-
-
-def fetch_watermarks(
-    consumer: Consumer, topic: str, partitions: list[int], budget: Budget
-) -> dict[int, tuple[int, int]]:
-    marks = {}
-    for p in partitions:
-        wait = budget.call_timeout()
-        marks[p] = call_with_timeout(
-            lambda p=p, wait=wait: consumer.get_watermark_offsets(
-                TopicPartition(topic, p), timeout=wait
-            )
-        )
-    return marks
-
-
-def lookup_timestamp_offsets(
-    consumer: Consumer, topic: str, partitions: list[int], timestamp: int, budget: Budget
-) -> dict[int, int]:
-    """Earliest offset at/after `timestamp` per partition (-1: none).
-
-    A partition the broker could not answer for fails the request: skipping it would silently
-    return partial results.
-    """
-    asked = [TopicPartition(topic, p, timestamp) for p in partitions]
-    wait = budget.call_timeout()
-    answered = call_with_timeout(lambda: consumer.offsets_for_times(asked, timeout=wait))
-    for tp in answered:
-        if tp.error is not None:
-            raise map_kafka_exception(tp.error)
-    return {tp.partition: tp.offset for tp in answered}
 
 
 def _poll_until_done(

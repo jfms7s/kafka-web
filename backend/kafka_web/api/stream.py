@@ -26,8 +26,8 @@ from pydantic import ValidationError
 from kafka_web.api.deps import get_registry
 from kafka_web.api.security import request_is_same_origin
 from kafka_web.errors import AppError, BrokerError, validation_failed_from
+from kafka_web.kafka.consumer import validate_start
 from kafka_web.kafka.registry import ConnectionRegistry
-from kafka_web.services.consume import validate_start
 from kafka_web.services.decode import to_message_view
 from kafka_web.services.stream import BoundedDropQueue, StreamParams, StreamWorker
 
