@@ -470,6 +470,45 @@ describe('ClusterForm test connection', () => {
     expect(screen.queryByText('Connection OK')).not.toBeInTheDocument()
   })
 
+  it('puts a failure for a known field under its input as well as in the status line', async () => {
+    mockFetch(() =>
+      Response.json(
+        { code: 'truststore_invalid_password', message: 'Incorrect truststore password', field: 'truststore' },
+        { status: 422 },
+      ),
+    )
+    const user = renderForm()
+    await fillBasics(user)
+    await user.selectOptions(screen.getByLabelText('Security protocol'), 'SSL')
+    await user.type(screen.getByLabelText('Truststore (base64)'), 'QUJD')
+    await user.click(screen.getByRole('button', { name: 'Test connection' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Connection failed: Incorrect truststore password',
+    )
+    expect(screen.getByLabelText('Truststore (base64)')).toHaveAccessibleDescription(
+      'Incorrect truststore password',
+    )
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument() // no toast as well
+  })
+
+  it('reports a failure for a field the form does not have only in the status line', async () => {
+    mockFetch(() =>
+      Response.json(
+        { code: 'validation_failed', message: 'acks: bad value', field: 'acks' },
+        { status: 422 },
+      ),
+    )
+    const user = renderForm()
+    await fillBasics(user)
+    await user.click(screen.getByRole('button', { name: 'Test connection' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Connection failed: acks: bad value')
+    expect(screen.getAllByText(/acks: bad value/)).toHaveLength(1)
+    expect(document.querySelector('[aria-invalid]')).toBeNull()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it('passes ?existing=<name> in edit mode', async () => {
     mockFetch((request) =>
       new URL(request.url).pathname === '/api/clusters/test'

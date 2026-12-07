@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { ApiError } from '../api/client'
 import { applyFieldError } from '../api/fieldErrors'
 import type { FieldErrors } from '../api/fieldErrors'
 import {
@@ -244,7 +243,9 @@ function FormBody({ saved }: { saved?: ClusterView }) {
       await testConnection.mutateAsync({ input, existing: saved?.name })
       setTestResult({ ok: true })
     } catch (error) {
-      if (error instanceof ApiError && error.field) setErrors({ [error.field]: error.message })
+      // The status line below reports every failure, so nothing is toasted; a known field also
+      // gets the error under its input.
+      applyFieldError(error, FORM_FIELDS, setErrors, () => {})
       setTestResult({ ok: false, message: error instanceof Error ? error.message : 'Test failed' })
     }
   }
