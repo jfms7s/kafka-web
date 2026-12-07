@@ -293,6 +293,7 @@ class ClusterStore:
                         else:
                             _write_atomic(pem_path, old_pem)
                 if password is not None:
+                    # Known limitation: if this restore fails, the old YAML keeps the new password.
                     with contextlib.suppress(KeyringUnavailable):
                         if old_password is None:
                             self._secrets.delete(name)
