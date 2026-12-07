@@ -1,4 +1,14 @@
-"""Live streaming (spec §4): a consumer thread feeding a bounded, drop-oldest queue.
+"""Live streaming (spec §4): a consumer thread feeding a bounded queue.
+
+A `latest` tail drops the oldest messages under pressure. A replay (`offset`, `timestamp`) never
+drops: when the queue is full the worker holds the one message it has already polled and stops
+polling (no `pause()`: that discards librdkafka's prefetch and refetches after a ~0.5-1 s idle
+gap), so librdkafka's bounded prefetch fills and it stops fetching by itself. The replay thus
+runs at the rate the browser takes messages, with at most the queue, one held message and
+librdkafka's prefetch in memory: 8 MiB (`STREAM_QUEUED_MAX_KBYTES`) or 100,000 messages,
+whichever comes first, which for tiny messages can still mean tens of MiB of overhead. Errors
+reach `error_cb` only while polling, so one that arrives while the queue is full is seen once the
+browser makes room; a stop is not delayed.
 
 The worker owns a throwaway-group consumer (same footprint rules as snapshot reads: `assign()`
 only, never subscribe or commit) and polls until its stop event is set, queueing raw messages.
@@ -26,7 +36,7 @@ from confluent_kafka.admin import AdminClient
 from pydantic import BaseModel, Field
 
 from kafka_web.errors import AppError
-from kafka_web.kafka.client_config import consumer_config, consumer_isolation_level
+from kafka_web.kafka.client_config import consumer_isolation_level, stream_consumer_config
 from kafka_web.kafka.consumer import (
     SETUP_BUDGET_S,
     Budget,
@@ -44,6 +54,7 @@ QUEUE_SIZE = 1000
 # of up to ~64 KiB, so ordinary topics never hit it.
 QUEUE_MAX_BYTES = 64 * 1024 * 1024
 POLL_INTERVAL_S = 0.5
+HELD_WAIT_S = 0.01  # a replay holding a message for a full queue rechecks this often
 # Setup calls (metadata, watermarks, offsets-for-times) share SETUP_BUDGET_S, but each attempt
 # waits at most SETUP_SLICE_S and timed-out attempts are retried: between slices the stop event
 # is checked, so a client leaving during a slow setup is honoured within about a second.
@@ -111,11 +122,12 @@ def message_size(msg: Message) -> int:
 
 class BoundedDropQueue[T]:
     """Thread-safe FIFO bounded by item count (`maxsize`) and by size (`max_bytes`, summing
-    `size_of` over the items); when either bound would be exceeded, `put` drops the oldest.
-    A single item over `max_bytes` is still kept, alone: the newest item is never dropped.
+    `size_of` over the items). When either bound would be exceeded, `put` drops the oldest and
+    `try_put` refuses the new item instead. A single item over `max_bytes` is still kept, alone:
+    the newest item is never dropped.
 
     The worker queues raw consumer messages: decoding is left to whoever drains, so the messages
-    dropped on overflow (most of them, when replaying a backlog) are never decoded.
+    dropped on overflow (most of a `latest` tail's backlog under pressure) are never decoded.
     """
 
     def __init__(
@@ -133,15 +145,28 @@ class BoundedDropQueue[T]:
         self._lock = threading.Lock()
 
     def put(self, item: T) -> None:
+        """Queue `item`, dropping the oldest while a bound would be exceeded."""
         size = self._size_of(item)
         with self._lock:
-            while self._items and (
-                len(self._items) >= self._maxsize or self._bytes + size > self._max_bytes
-            ):
+            while self._items and self._full(size):
                 self._bytes -= self._items.popleft()[1]
                 self._dropped += 1
             self._items.append((item, size))
             self._bytes += size
+
+    def try_put(self, item: T) -> bool:
+        """Queue `item` only if it fits within both bounds (an empty queue takes anything);
+        False, with nothing dropped, when it does not."""
+        size = self._size_of(item)
+        with self._lock:
+            if self._items and self._full(size):
+                return False
+            self._items.append((item, size))
+            self._bytes += size
+            return True
+
+    def _full(self, size: int) -> bool:
+        return len(self._items) >= self._maxsize or self._bytes + size > self._max_bytes
 
     def drain(self, max_items: int = 100) -> tuple[list[T], int]:
         """Up to `max_items` oldest items, and how many were dropped since the last drain."""
@@ -199,9 +224,7 @@ class StreamWorker(threading.Thread):
 
     def _config(self) -> dict[str, Any]:
         # No EOF events: a live stream sits at the end of the log most of the time.
-        return consumer_config(
-            self._client_config, partition_eof=False, error_cb=self._on_client_error
-        )
+        return stream_consumer_config(self._client_config, error_cb=self._on_client_error)
 
     def _on_client_error(self, err: KafkaError) -> None:
         if err.fatal() or err.code() in _FATAL_CLIENT_ERRORS:
@@ -295,14 +318,27 @@ class StreamWorker(threading.Thread):
         raise map_kafka_exception(error)
 
     def _poll(self, consumer: Consumer) -> None:
+        replay = self._params.start != "latest"
+        held: Message | None = None  # a replay's polled message the full queue could not take
         while not self.stop_event.is_set():
+            if held is not None:
+                # Not polling is the backpressure: librdkafka's bounded prefetch fills and it
+                # stops fetching by itself. Wait in short slices so a stop is still prompt.
+                if self.queue.try_put(held):
+                    held = None
+                else:
+                    self.stop_event.wait(HELD_WAIT_S)
+                continue
             msg = mapped_kafka_call(lambda: consumer.poll(self._poll_interval))
             if self._client_error is not None:  # reported to the error_cb during that poll
                 self._confirm_client_error(consumer)
             if msg is None:
                 continue
             err = msg.error()  # a per-partition consumer error (unknown topic, ACL, ...)
-            if err is None:
+            if err is not None:
+                if err.code() != KafkaError._PARTITION_EOF:
+                    raise map_kafka_exception(err)
+            elif not replay:
                 self.queue.put(msg)
-            elif err.code() != KafkaError._PARTITION_EOF:
-                raise map_kafka_exception(err)
+            elif not self.queue.try_put(msg):
+                held = msg

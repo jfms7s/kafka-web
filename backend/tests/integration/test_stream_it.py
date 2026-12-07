@@ -13,6 +13,8 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from testcontainers.core.container import DockerContainer
 
+from kafka_web.api import stream as stream_api
+from kafka_web.services.stream import BoundedDropQueue
 from tests.integration.conftest import Broker, over_every_broker
 
 pytestmark = pytest.mark.integration
@@ -146,6 +148,57 @@ def test_timestamp_replays_older_messages_then_stop_closes(
     admin = AdminClient({"bootstrap.servers": kafka_plaintext})
     groups = admin.list_consumer_groups().result(timeout=10)
     assert [g.group_id for g in groups.valid if g.group_id.startswith("kafka-web-")] == []
+
+
+class PeakQueue(BoundedDropQueue):
+    """The stream's queue, shrunk, remembering the most items it ever held."""
+
+    peak = 0
+
+    def __init__(self) -> None:
+        super().__init__(maxsize=20)
+
+    def put(self, item: Any) -> None:
+        super().put(item)
+        PeakQueue.peak = max(PeakQueue.peak, len(self._items))
+
+    def try_put(self, item: Any) -> bool:
+        queued = super().try_put(item)
+        PeakQueue.peak = max(PeakQueue.peak, len(self._items))
+        return queued
+
+
+def test_a_timestamp_replay_larger_than_the_queue_delivers_every_key_without_dropping(
+    open_stream: Callable[..., Frames],
+    producer: Producer,
+    topic_factory: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The app runs in this process, so shrink the stream's queue to 20: a replay of 3,000
+    messages must then fill it (the bound is reached) and still lose nothing (no drops, so the
+    consumer stopped being read from instead). Drop-oldest would fail the `dropped` check."""
+    monkeypatch.setattr(stream_api, "BoundedDropQueue", PeakQueue)
+    PeakQueue.peak = 0
+    topic = topic_factory(partitions=3)
+    keys = [f"r{i}" for i in range(3000)]
+    produce(producer, topic, keys, timestamp=BASE_TS)
+
+    frames = open_stream(topic, start="timestamp", timestamp=BASE_TS)
+    seen: list[str] = []
+    dropped = 0
+    deadline = time.monotonic() + 60
+    while len(seen) < len(keys) and (left := deadline - time.monotonic()) > 0:
+        frame = frames.next(left)
+        if frame is not None and frame["type"] == "messages":
+            seen += [m["key"]["data"] for m in frame["items"]]
+        elif frame is not None and frame["type"] == "dropped":
+            dropped += frame["count"]
+
+    assert dropped == 0
+    assert sorted(seen) == sorted(keys)  # every key exactly once
+    assert PeakQueue.peak == 20  # the bound was reached and never exceeded
+    frames.send("stop")
+    assert frames.wait_closed(timeout=5) == 1000
 
 
 def test_unknown_topic_sends_an_error_frame(open_stream: Callable[..., Frames]) -> None:

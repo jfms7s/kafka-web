@@ -12,6 +12,7 @@ from kafka_web.kafka.client_config import (
     consumer_isolation_level,
     producer_config,
     snapshot_consumer_config,
+    stream_consumer_config,
 )
 
 
@@ -151,7 +152,7 @@ CLIENT_BUILDERS = {
     "admin": lambda base: admin_config(base, error_cb=_on_error),
     "producer": producer_config,
     "snapshot consumer": lambda base: snapshot_consumer_config(base, count=100),
-    "stream consumer": lambda base: consumer_config(base, partition_eof=False, error_cb=_on_error),
+    "stream consumer": lambda base: stream_consumer_config(base, error_cb=_on_error),
 }
 
 
@@ -190,7 +191,7 @@ def test_consumer_config_has_throwaway_group_keys_over_base(partition_eof):
     assert "error_cb" not in conf
 
 
-def test_snapshot_consumer_config_bounds_prefetch_and_the_stream_consumer_does_not():
+def test_snapshot_and_stream_consumer_configs_bound_the_prefetch_queue():
     base = {"bootstrap.servers": "b1:9092", "queued.min.messages": "7"}
     small = snapshot_consumer_config(base, count=10)
     big = snapshot_consumer_config(base, count=5_000)
@@ -198,9 +199,18 @@ def test_snapshot_consumer_config_bounds_prefetch_and_the_stream_consumer_does_n
     assert big["queued.min.messages"] == "5000"
     assert small["queued.max.messages.kbytes"] == "4096"
     assert small["enable.partition.eof"] == "true"
-    stream = consumer_config(base, partition_eof=False)
-    assert "queued.max.messages.kbytes" not in stream
+    stream = stream_consumer_config(
+        {**base, "queued.max.messages.kbytes": "999999"}, error_cb=_on_error
+    )
+    assert stream["queued.max.messages.kbytes"] == "8192"  # a larger `extra` value is capped
+    smaller = {**base, "queued.max.messages.kbytes": "1024"}
+    assert (
+        stream_consumer_config(smaller, error_cb=_on_error)["queued.max.messages.kbytes"] == "1024"
+    )
+    assert snapshot_consumer_config(smaller, count=10)["queued.max.messages.kbytes"] == "1024"
     assert stream["queued.min.messages"] == "7"  # only the user's own setting
+    assert stream["enable.partition.eof"] == "false"
+    assert stream["error_cb"] is _on_error
 
 
 @pytest.mark.parametrize(

@@ -401,6 +401,9 @@ class LiveFakeConsumer(FakeConsumer):
         self.failing_metadata_calls = failing_metadata_calls
         self.metadata_call_times: list[float] = []
         self._inbox: queue.Queue[Any] = queue.Queue()
+        # Messages `poll` has handed out. A real consumer only fetches what its application
+        # leaves room for, so a test can tell "stopped polling" from "kept reading" by this.
+        self.polled = 0
         self.assigned_event = threading.Event()
         self.closed_event = threading.Event()
 
@@ -434,6 +437,11 @@ class LiveFakeConsumer(FakeConsumer):
         super().assign(tps)
         self.assigned_event.set()
 
+    def pause(self, tps) -> None:
+        raise AssertionError(
+            "the live stream applies backpressure by not polling, never by pause()"
+        )
+
     def poll(self, timeout: float | None = None):
         self.calls.append("poll")
         assert timeout is not None
@@ -452,6 +460,7 @@ class LiveFakeConsumer(FakeConsumer):
         if isinstance(item, ErrorEvent):
             self.conf["error_cb"](item.err)
             return None
+        self.polled += 1
         return item
 
     def close(self) -> None:
