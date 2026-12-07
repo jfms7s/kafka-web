@@ -23,6 +23,7 @@ from confluent_kafka import Message
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from pydantic import ValidationError
 
+from kafka_web.api.deps import get_registry
 from kafka_web.api.security import request_is_same_origin
 from kafka_web.errors import AppError, BrokerError, validation_failed_from
 from kafka_web.kafka.registry import ConnectionRegistry
@@ -114,7 +115,7 @@ async def stream(
         await ws.close(code=_CLOSE_POLICY)
         return
     await ws.accept()
-    registry: ConnectionRegistry = ws.app.state.registry
+    registry = get_registry(ws)
     try:
         params = _parse(start, offset, timestamp, partition)
         await asyncio.to_thread(registry.get, name)  # connects if needed: 404/409/502/504
