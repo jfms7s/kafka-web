@@ -266,6 +266,37 @@ def test_b64_with_newlines_ok(certs):
     assert pem_fingerprints(out) == fingerprints([certs.ca_cert])
 
 
+@pytest.mark.parametrize("b64", ["", "  \n\t \r\n"], ids=["empty", "whitespace"])
+def test_b64_empty_is_truststore_empty(b64):
+    with pytest.raises(TruststoreError) as exc:
+        truststore_b64_to_pem(b64, None)
+
+    assert exc.value.code == "truststore_empty"
+    assert exc.value.message == "Truststore is empty"
+    assert exc.value.field == "truststore"
+
+
+@pytest.mark.parametrize("data", [b"", b" \r\n\t"], ids=["empty", "whitespace"])
+def test_empty_bytes_are_truststore_empty(data):
+    with pytest.raises(TruststoreError) as exc:
+        truststore_to_pem(data, None)
+
+    assert exc.value.code == "truststore_empty"
+    assert exc.value.message == "Truststore is empty"
+
+
+def test_b64_url_safe_alphabet_is_invalid_base64(certs):
+    # Pinned: the API takes standard base64 (README); "-" and "_" are refused, not translated.
+    data = make_jks([certs.ca_cert, certs.leaf_cert], "changeit")
+    url_safe = base64.urlsafe_b64encode(data).decode()
+    assert "-" in url_safe or "_" in url_safe
+
+    with pytest.raises(TruststoreError) as exc:
+        truststore_b64_to_pem(url_safe, "changeit")
+
+    assert exc.value.code == "truststore_invalid_base64"
+
+
 def test_summarize_pem(certs):
     out = truststore_to_pem(der(certs.ca_cert), None)
 

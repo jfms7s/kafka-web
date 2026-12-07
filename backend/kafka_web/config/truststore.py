@@ -47,6 +47,8 @@ def truststore_b64_to_pem(b64: str, password: str | None) -> str:
 
 def truststore_to_pem(data: bytes, password: str | None) -> str:
     password = password or None  # an empty form field means "no password"
+    if not data.strip():
+        raise TruststoreError("Truststore is empty", code="truststore_empty")
     magic = data[:4]
 
     if magic in _JKS_MAGICS:
