@@ -1,7 +1,10 @@
 import base64
+import contextlib
 import datetime as dt
+import gc
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +21,7 @@ from kafka_web.errors import (
     NotFound,
     Unauthorized,
 )
+from kafka_web.kafka import registry as registry_module
 from kafka_web.kafka.registry import ClusterConnection, ConnectionRegistry, check_connectivity
 from tests.conftest import CertBundle, MemoryKeyring, make_jks
 from tests.fakes import FakeAdmin, Fakes
@@ -212,6 +216,31 @@ def test_failed_check_is_mapped_and_not_cached(
     fakes.on_list_topics = lambda admin: object()
     registry.get("dev")
     assert len(fakes.admins) == 2  # retried, not served from a cache
+
+
+def test_failed_connect_frees_the_attempt_without_the_cyclic_gc(
+    store: ClusterStore, registry: ConnectionRegistry, fakes: Fakes, monkeypatch
+):
+    """The leader's error must not keep its `_Attempt` alive through a reference cycle."""
+    store.create(plaintext())
+    fakes.on_list_topics = raise_kafka(KafkaError._TIMED_OUT)
+    attempts: list[weakref.ref] = []
+
+    class TrackedAttempt(registry_module._Attempt):
+        def __init__(self) -> None:
+            super().__init__()
+            attempts.append(weakref.ref(self))
+
+    monkeypatch.setattr(registry_module, "_Attempt", TrackedAttempt)
+    gc.collect()
+    gc.disable()
+    try:
+        with contextlib.suppress(KafkaTimeout):
+            registry.get("dev")
+        assert len(attempts) == 1
+        assert attempts[0]() is None
+    finally:
+        gc.enable()
 
 
 def test_failed_check_reports_the_cause_from_error_callbacks(
