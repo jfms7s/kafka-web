@@ -4,18 +4,19 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../components/Toasts'
+import { clusterView, type Schema } from '../test/api'
 import { ConsumerGroups } from './ConsumerGroups'
 
 const groups = [
   { group_id: 'billing', state: 'stable', type: 'consumer', is_simple: false },
   { group_id: 'Audit-Batch', state: 'empty', type: 'classic', is_simple: false },
   { group_id: 'audit', state: 'empty', type: 'classic', is_simple: false },
-]
+] satisfies Schema<'GroupSummaryView'>[]
 const topics = [
   { name: '__consumer_offsets', partitions: 50, replication_factor: 1, internal: true },
   { name: 'orders', partitions: 3, replication_factor: 1, internal: false },
   { name: 'payments', partitions: 1, replication_factor: 1, internal: false },
-]
+] satisfies Schema<'TopicSummaryView'>[]
 
 type Handler = (request: Request) => Response | Promise<Response>
 let fetchMock: ReturnType<typeof vi.fn<(request: Request) => Promise<Response>>>
@@ -23,13 +24,14 @@ let fetchMock: ReturnType<typeof vi.fn<(request: Request) => Promise<Response>>>
 function setup({ readOnly = false, create }: { readOnly?: boolean; create?: Handler } = {}) {
   fetchMock = vi.fn(async (request: Request) => {
     const path = new URL(request.url).pathname
-    if (path === '/api/clusters/dev') return Response.json({ name: 'dev', read_only: readOnly })
-    if (path === '/api/clusters/dev/topics') return Response.json({ topics })
+    if (path === '/api/clusters/dev') return Response.json(clusterView({ read_only: readOnly }))
+    if (path === '/api/clusters/dev/topics') return Response.json({ topics } satisfies Schema<'TopicListView'>)
     if (path === '/api/clusters/dev/groups' && request.method === 'GET') {
-      return Response.json({ groups })
+      return Response.json({ groups } satisfies Schema<'GroupListView'>)
     }
     if (path === '/api/clusters/dev/groups' && request.method === 'POST') {
-      return (await create?.(request)) ?? Response.json({ group_id: 'fresh' }, { status: 201 })
+      const created = { group_id: 'fresh' } satisfies Schema<'CreatedGroupView'>
+      return (await create?.(request)) ?? Response.json(created, { status: 201 })
     }
     return new Response('unexpected', { status: 500 })
   })

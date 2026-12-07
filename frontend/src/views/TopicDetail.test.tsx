@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../components/Toasts'
+import { clusterView, type Schema } from '../test/api'
 import { TopicDetail } from './TopicDetail'
 
 function Search() {
@@ -15,8 +16,10 @@ function setup(entry: string) {
     'fetch',
     vi.fn(async (request: Request) =>
       new URL(request.url).pathname === '/api/clusters/dev'
-        ? Response.json({ name: 'dev', read_only: false })
-        : Response.json({ name: 't', replication_factor: 1, partitions: [], entries: [] }),
+        ? Response.json(clusterView())
+        : Response.json(
+            { name: 't', replication_factor: 1, partitions: [], entries: [] } satisfies Schema<'TopicConfigView'>,
+          ),
     ),
   )
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })

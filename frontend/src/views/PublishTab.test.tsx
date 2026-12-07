@@ -3,15 +3,10 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../components/Toasts'
+import { clusterView, type Schema } from '../test/api'
 import { PublishTab } from './PublishTab'
 
-const cluster = (readOnly: boolean) => ({
-  name: 'dev',
-  env: 'dev',
-  region: null,
-  bootstrap_servers: 'b:9092',
-  read_only: readOnly,
-})
+const cluster = (readOnly: boolean) => clusterView({ bootstrap_servers: 'b:9092', read_only: readOnly })
 
 type Handler = (request: Request) => Response | Promise<Response>
 
@@ -22,10 +17,12 @@ function setup({ readOnly = false, publish, bulk }: { readOnly?: boolean; publis
     const path = new URL(request.url).pathname
     if (path === '/api/clusters/dev') return Response.json(cluster(readOnly))
     if (path.endsWith('/messages/bulk')) {
-      return (await bulk?.(request)) ?? Response.json({ succeeded: 0, failed: 0, results: [] })
+      const none = { succeeded: 0, failed: 0, results: [] } satisfies Schema<'BatchResultView'>
+      return (await bulk?.(request)) ?? Response.json(none)
     }
     if (path.endsWith('/messages')) {
-      return (await publish?.(request)) ?? Response.json({ ok: true, partition: 0, offset: 0 })
+      const published = { ok: true, partition: 0, offset: 0 } satisfies Schema<'PublishedView'>
+      return (await publish?.(request)) ?? Response.json(published)
     }
     return new Response('unexpected', { status: 500 })
   })
@@ -95,7 +92,7 @@ describe('PublishTab on a read-only cluster', () => {
 describe('single publish', () => {
   it('posts the key, value, headers and partition and toasts where it landed', async () => {
     const user = setup({
-      publish: () => Response.json({ ok: true, partition: 1, offset: 42 }),
+      publish: () => Response.json({ ok: true, partition: 1, offset: 42 } satisfies Schema<'PublishedView'>),
     })
     await loaded()
 
@@ -199,7 +196,7 @@ describe('single publish', () => {
     await user.click(screen.getByRole('button', { name: 'Publish' }))
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Publishing…' })).toBeDisabled())
-    release(Response.json({ ok: true, partition: 0, offset: 1 }))
+    release(Response.json({ ok: true, partition: 0, offset: 1 } satisfies Schema<'PublishedView'>))
     await screen.findByRole('status')
     expect(writes()).toHaveLength(1)
   })
@@ -334,7 +331,7 @@ describe('bulk upload', () => {
             { row: 3, ok: true, partition: 1, offset: 9 },
             { row: 4, ok: false, error: 'delivery timeout' },
           ],
-        }),
+        } satisfies Schema<'BatchResultView'>),
     })
     await loaded()
     await user.upload(screen.getByLabelText('CSV or JSON file'), csv)
@@ -359,7 +356,7 @@ describe('bulk upload', () => {
           succeeded: 1,
           failed: 0,
           results: [{ row: 1, ok: true, partition: 0, offset: 0 }],
-        }),
+        } satisfies Schema<'BatchResultView'>),
     })
     await loaded()
     await user.upload(screen.getByLabelText('CSV or JSON file'), json)
