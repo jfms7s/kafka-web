@@ -10,8 +10,7 @@ import type { ClusterView } from '../api/hooks/clusters'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { EnvBadge } from '../components/EnvBadge'
 import { useToast } from '../components/Toasts'
-
-const BUTTON = 'rounded border border-slate-300 px-3 py-1 text-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40'
+import { BUTTON } from '../components/styles'
 
 function StateChip({ cluster }: { cluster: ClusterView }) {
   if (!cluster.usable) {

@@ -1,8 +1,5 @@
 import { useTopicConfig } from '../api/hooks/topics'
-
-const TH = 'px-3 py-2 font-medium'
-const TABLE =
-  'w-full border-collapse overflow-hidden rounded-lg border border-slate-200 bg-white text-sm'
+import { TABLE, TH } from '../components/styles'
 
 export function ConfigTab({ cluster, topic }: { cluster: string; topic: string }) {
   const { data, error, isPending } = useTopicConfig(cluster, topic)

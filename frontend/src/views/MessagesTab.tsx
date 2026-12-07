@@ -7,6 +7,7 @@ import { decodedText } from '../components/decoded'
 import { Field } from '../components/Field'
 import { MessageTable } from '../components/MessageTable'
 import { StartPositionFields } from '../components/StartPositionFields'
+import { BUTTON, BUTTON_PRIMARY, INPUT } from '../components/styles'
 import { missingStartInput, startParams } from '../lib/startPosition'
 import type { StartForm } from '../lib/startPosition'
 
@@ -32,10 +33,6 @@ const START_MODES: Record<StartMode, string> = {
   offset: 'offset',
   timestamp: 'timestamp',
 }
-
-const INPUT = 'rounded border border-slate-300 px-2 py-1.5 text-sm'
-const BUTTON =
-  'rounded border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:opacity-40'
 
 /** The snapshot query: start, count and timeout, then the rest of the start position. */
 function toQuery(form: Form): SnapshotQuery {
@@ -135,7 +132,7 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
         <button
           type="submit"
           disabled={missing !== null || snapshot.isPending}
-          className="rounded bg-slate-900 px-4 py-1.5 text-sm text-white hover:bg-slate-700 disabled:opacity-40"
+          className={BUTTON_PRIMARY}
         >
           Fetch
         </button>

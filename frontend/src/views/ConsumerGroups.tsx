@@ -8,10 +8,7 @@ import { useTopics } from '../api/hooks/topics'
 import { Field } from '../components/Field'
 import { GroupStateBadge } from '../components/GroupStateBadge'
 import { useToast } from '../components/Toasts'
-
-const BUTTON =
-  'rounded border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40'
-const INPUT = 'w-full rounded border border-slate-300 px-2 py-1.5 text-sm'
+import { BUTTON, INPUT, TABLE, TH } from '../components/styles'
 
 export function ConsumerGroups() {
   const { cluster = '' } = useParams()
@@ -72,12 +69,12 @@ export function ConsumerGroups() {
       )}
 
       {visible && visible.length > 0 && (
-        <table className="mt-4 w-full border-collapse overflow-hidden rounded-lg border border-slate-200 bg-white text-sm">
+        <table className={`mt-4 ${TABLE}`}>
           <thead className="bg-slate-100 text-left text-slate-600">
             <tr>
-              <th className="px-3 py-2 font-medium">Group id</th>
-              <th className="px-3 py-2 font-medium">State</th>
-              <th className="px-3 py-2 font-medium">Type</th>
+              <th className={TH}>Group id</th>
+              <th className={TH}>State</th>
+              <th className={TH}>Type</th>
             </tr>
           </thead>
           <tbody>
@@ -149,7 +146,7 @@ function CreateGroupForm({ cluster, onDone }: { cluster: string; onDone: () => v
             autoComplete="off"
             value={groupId}
             onChange={(e) => setGroupId(e.target.value)}
-            className={`${INPUT} font-mono`}
+            className={`${INPUT} w-full font-mono`}
           />
         )}
       </Field>
@@ -159,7 +156,7 @@ function CreateGroupForm({ cluster, onDone }: { cluster: string; onDone: () => v
             {...props}
             value={topic}
             onChange={(e) => setTopic(e.target.value)}
-            className={INPUT}
+            className={`${INPUT} w-full`}
           >
             <option value="">Select a topic…</option>
             {topics
@@ -178,7 +175,7 @@ function CreateGroupForm({ cluster, onDone }: { cluster: string; onDone: () => v
             {...props}
             value={start}
             onChange={(e) => setStart(e.target.value as CreateGroupRequest['start'])}
-            className={INPUT}
+            className={`${INPUT} w-full`}
           >
             <option value="earliest">earliest</option>
             <option value="latest">latest</option>

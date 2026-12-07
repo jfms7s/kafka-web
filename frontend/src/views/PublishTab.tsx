@@ -7,10 +7,8 @@ import type { BatchResult } from '../api/hooks/publish'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Field } from '../components/Field'
 import { useToast } from '../components/Toasts'
+import { BUTTON, INPUT, TABLE, TH } from '../components/styles'
 
-const INPUT = 'w-full rounded border border-slate-300 px-2 py-1.5 text-sm'
-const BUTTON =
-  'rounded border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40'
 const MAX_FAILURES_SHOWN = 200
 const SNIFF_BYTES = 4096
 
@@ -101,7 +99,7 @@ function SinglePublish({ cluster, topic }: { cluster: string; topic: string }) {
       <form onSubmit={submit} className="mt-3 max-w-2xl space-y-4">
         <Field label="Key" error={errors.key}>
           {(props) => (
-            <input {...props} value={key} onChange={(e) => setKey(e.target.value)} className={`${INPUT} font-mono`} />
+            <input {...props} value={key} onChange={(e) => setKey(e.target.value)} className={`${INPUT} w-full font-mono`} />
           )}
         </Field>
         <Field label="Value" error={errors.value}>
@@ -111,7 +109,7 @@ function SinglePublish({ cluster, topic }: { cluster: string; topic: string }) {
               rows={6}
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              className={`${INPUT} font-mono`}
+              className={`${INPUT} w-full font-mono`}
             />
           )}
         </Field>
@@ -122,7 +120,7 @@ function SinglePublish({ cluster, topic }: { cluster: string; topic: string }) {
               rows={3}
               value={headers}
               onChange={(e) => setHeaders(e.target.value)}
-              className={`${INPUT} font-mono`}
+              className={`${INPUT} w-full font-mono`}
             />
           )}
         </Field>
@@ -134,7 +132,7 @@ function SinglePublish({ cluster, topic }: { cluster: string; topic: string }) {
               inputMode="numeric"
               value={partition}
               onChange={(e) => setPartition(e.target.value)}
-              className={`${INPUT} w-32`}
+              className={`${INPUT} w-full`}
             />
           )}
         </Field>
@@ -238,7 +236,7 @@ function BulkUpload({ cluster, topic }: { cluster: string; topic: string }) {
           <div className="flex flex-wrap gap-4">
             <Field label="Key column" hint="Optional" error={errors.key_column}>
               {(props) => (
-                <input {...props} value={keyColumn} onChange={(e) => setKeyColumn(e.target.value)} className={INPUT} />
+                <input {...props} value={keyColumn} onChange={(e) => setKeyColumn(e.target.value)} className={`${INPUT} w-full`} />
               )}
             </Field>
             <Field
@@ -247,7 +245,7 @@ function BulkUpload({ cluster, topic }: { cluster: string; topic: string }) {
               error={errors.value_column}
             >
               {(props) => (
-                <input {...props} value={valueColumn} onChange={(e) => setValueColumn(e.target.value)} className={INPUT} />
+                <input {...props} value={valueColumn} onChange={(e) => setValueColumn(e.target.value)} className={`${INPUT} w-full`} />
               )}
             </Field>
           </div>
@@ -284,11 +282,11 @@ function UploadResults({ result }: { result: BatchResult }) {
         </span>
       </p>
       {shown.length > 0 && (
-        <table className="w-full max-w-2xl border-collapse overflow-hidden rounded-lg border border-slate-200 bg-white text-sm">
+        <table className={`${TABLE} max-w-2xl`}>
           <thead className="bg-slate-100 text-left text-slate-600">
             <tr>
-              <th className="px-3 py-2 font-medium">Row</th>
-              <th className="px-3 py-2 font-medium">Error</th>
+              <th className={TH}>Row</th>
+              <th className={TH}>Error</th>
             </tr>
           </thead>
           <tbody>

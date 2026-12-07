@@ -11,6 +11,7 @@ import {
 import type { ClusterInput, ClusterView } from '../api/hooks/clusters'
 import { Field } from '../components/Field'
 import { useToast } from '../components/Toasts'
+import { FORM_INPUT } from '../components/styles'
 
 type Protocol = ClusterInput['security_protocol'] & string
 type Mechanism = ClusterInput['sasl_mechanism'] & string
@@ -258,7 +259,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
             title="Lowercase letters, digits and hyphens; cannot be changed later"
             value={form.name}
             onChange={(e) => set('name', e.target.value)}
-            className={INPUT}
+            className={FORM_INPUT}
           />
         )}
       </Field>
@@ -270,7 +271,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
             placeholder="qa, stg, prd…"
             value={form.env}
             onChange={(e) => changeEnv(e.target.value)}
-            className={INPUT}
+            className={FORM_INPUT}
           />
         )}
       </Field>
@@ -281,7 +282,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
             placeholder="optional"
             value={form.region}
             onChange={(e) => set('region', e.target.value)}
-            className={INPUT}
+            className={FORM_INPUT}
           />
         )}
       </Field>
@@ -293,7 +294,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
             placeholder="host1:9092,host2:9092"
             value={form.bootstrapServers}
             onChange={(e) => set('bootstrapServers', e.target.value)}
-            className={INPUT}
+            className={FORM_INPUT}
           />
         )}
       </Field>
@@ -303,7 +304,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
             {...props}
             value={form.protocol}
             onChange={(e) => set('protocol', e.target.value as Protocol)}
-            className={INPUT}
+            className={FORM_INPUT}
           >
             {PROTOCOLS.map((p) => (
               <option key={p}>{p}</option>
@@ -321,7 +322,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
                 {...props}
                 value={form.mechanism}
                 onChange={(e) => set('mechanism', e.target.value as Mechanism)}
-                className={INPUT}
+                className={FORM_INPUT}
               >
                 {MECHANISMS.map((m) => (
                   <option key={m}>{m}</option>
@@ -337,7 +338,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
                 autoComplete="off"
                 value={form.username}
                 onChange={(e) => set('username', e.target.value)}
-                className={INPUT}
+                className={FORM_INPUT}
               />
             )}
           </Field>
@@ -351,7 +352,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
                 placeholder={hasSavedPassword ? KEEP_HINT : ''}
                 value={form.password}
                 onChange={(e) => set('password', e.target.value)}
-                className={INPUT}
+                className={FORM_INPUT}
               />
             )}
           </Field>
@@ -394,7 +395,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
                 }
                 value={form.pastedTruststore}
                 onChange={(e) => set('pastedTruststore', e.target.value)}
-                className={`${INPUT} font-mono text-xs`}
+                className={`${FORM_INPUT} font-mono text-xs`}
               />
             )}
           </Field>
@@ -407,7 +408,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
                 placeholder={editing ? 'Only needed with a new truststore; leave blank to keep' : 'if the store has one'}
                 value={form.truststorePassword}
                 onChange={(e) => set('truststorePassword', e.target.value)}
-                className={INPUT}
+                className={FORM_INPUT}
               />
             )}
           </Field>
@@ -422,7 +423,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
             placeholder="raw librdkafka properties"
             value={form.extra}
             onChange={(e) => set('extra', e.target.value)}
-            className={`${INPUT} font-mono text-xs`}
+            className={`${FORM_INPUT} font-mono text-xs`}
           />
         )}
       </Field>
@@ -469,6 +470,3 @@ function FormBody({ saved }: { saved?: ClusterView }) {
     </form>
   )
 }
-
-const INPUT =
-  'block w-full rounded border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-500'

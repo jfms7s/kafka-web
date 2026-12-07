@@ -20,14 +20,9 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Field } from '../components/Field'
 import { GroupStateBadge } from '../components/GroupStateBadge'
 import { useToast } from '../components/Toasts'
+import { BUTTON, INPUT, TABLE, TH } from '../components/styles'
 import { epochMs } from '../lib/startPosition'
 
-const BUTTON =
-  'rounded border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40'
-const INPUT = 'rounded border border-slate-300 px-2 py-1.5 text-sm'
-const TABLE =
-  'w-full border-collapse overflow-hidden rounded-lg border border-slate-200 bg-white text-sm'
-const TH = 'px-3 py-2 font-medium'
 const UNKNOWN = '—'
 
 export function GroupDetail() {

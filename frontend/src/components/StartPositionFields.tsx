@@ -1,7 +1,6 @@
 import type { StartForm, StartMode } from '../lib/startPosition'
 import { Field } from './Field'
-
-const INPUT = 'rounded border border-slate-300 px-2 py-1.5 text-sm'
+import { INPUT } from './styles'
 
 interface StartPositionFieldsProps<Mode extends StartMode> {
   form: StartForm<Mode>
