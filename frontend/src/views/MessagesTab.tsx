@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { applyFieldError } from '../api/fieldErrors'
 import type { FieldErrors } from '../api/fieldErrors'
-import { useSnapshot } from '../api/hooks/messages'
+import { SNAPSHOT_MAX_COUNT, SNAPSHOT_MAX_TIMEOUT_S, useSnapshot } from '../api/hooks/messages'
 import type { MessageView, SnapshotQuery } from '../api/hooks/messages'
 import { useTopicConfig } from '../api/hooks/topics'
 import { decodedText } from '../components/decoded'
@@ -129,7 +129,7 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
               {...props}
               type="number"
               min={1}
-              max={10000}
+              max={SNAPSHOT_MAX_COUNT}
               value={form.count}
               onChange={(e) => set('count', e.target.value)}
               className={`${INPUT} w-24`}
@@ -142,7 +142,7 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
               {...props}
               type="number"
               min={1}
-              max={60}
+              max={SNAPSHOT_MAX_TIMEOUT_S}
               value={form.timeout}
               onChange={(e) => set('timeout', e.target.value)}
               className={`${INPUT} w-24`}

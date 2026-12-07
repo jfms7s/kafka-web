@@ -2,7 +2,13 @@ import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { applyFieldError } from '../api/fieldErrors'
 import type { FieldErrors } from '../api/fieldErrors'
-import { MAX_UPLOAD_BYTES, usePublishBulk, usePublishMessage } from '../api/hooks/publish'
+import {
+  MAX_BULK_ROWS,
+  MAX_UPLOAD_BYTES,
+  formatMegabytes,
+  usePublishBulk,
+  usePublishMessage,
+} from '../api/hooks/publish'
 import type { BatchResult } from '../api/hooks/publish'
 import { useWriteGuard } from '../api/hooks/writeGuard'
 import { ConfirmDialog } from '../components/ConfirmDialog'
@@ -159,7 +165,7 @@ function BulkUpload({ cluster, topic }: { cluster: string; topic: string }) {
   }, [file])
 
   const tooLarge = file !== null && file.size > MAX_UPLOAD_BYTES
-  const fileError = errors.file ?? (tooLarge ? `${file.name} is larger than 10 MB` : undefined)
+  const fileError = errors.file ?? (tooLarge ? `${file.name} is larger than ${formatMegabytes(MAX_UPLOAD_BYTES)}` : undefined)
 
   const chooseFile = (chosen: File | null) => {
     setFile(chosen)
@@ -194,7 +200,8 @@ function BulkUpload({ cluster, topic }: { cluster: string; topic: string }) {
       </h2>
       <p className="mt-1 text-sm text-slate-600">
         A CSV file (one message per row) or a JSON array of{' '}
-        <code className="font-mono">{'{key?, value, headers?}'}</code> objects, up to 10 MB and 100,000 rows.
+        <code className="font-mono">{'{key?, value, headers?}'}</code> objects, up to {formatMegabytes(MAX_UPLOAD_BYTES)} and{' '}
+        {MAX_BULK_ROWS.toLocaleString('en-US')} rows.
       </p>
       <form
         onSubmit={(event) => {

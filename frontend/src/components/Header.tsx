@@ -1,5 +1,6 @@
 import { Link, useMatch, useNavigate } from 'react-router'
 import { useCluster, useStatus } from '../api/hooks/clusters'
+import { topicsPath } from '../api/hooks/topics'
 import { EnvBadge } from './EnvBadge'
 
 export function Header() {
@@ -35,7 +36,7 @@ export function Header() {
           <select
             id="cluster-switcher"
             value={current ?? ''}
-            onChange={(e) => e.target.value && void navigate(`/c/${e.target.value}/topics`)}
+            onChange={(e) => e.target.value && void navigate(topicsPath(e.target.value))}
             className="rounded border border-slate-300 px-2 py-1 text-sm"
           >
             {!current && <option value="">Switch cluster…</option>}
