@@ -127,7 +127,7 @@ class ClusterBase(BaseModel):
     sasl_username: str | None = None
     # Omitted (or null) means "decide from env": read-only for a production env, else writable.
     # An explicit value always wins. Resolved here so the API and clusters.yaml agree. An update
-    # (`ClusterUpdate`) keeps the saved value instead.
+    # (`ClusterUpdate.resolve`) decides against the saved value instead.
     read_only: bool = False
     extra: dict[str, str] = Field(default_factory=dict)
 
@@ -259,30 +259,62 @@ class ClusterInput(ClusterBase):
         return extra
 
 
+def needs_writable_confirmation(
+    saved_env: str, saved_read_only: bool, new_env: str, new_read_only: bool
+) -> bool:
+    """Whether saving an edit needs the cluster name typed again (`confirm_name`).
+
+    A cluster can only be, or stay, writable on production without the typed name if it already
+    was writable on production. So the name is needed when the result is writable and either
+    (a) the saved cluster was read-only and the saved or the new env is production, or (b) the new
+    env is production and the saved cluster was not a writable production cluster. The edit form
+    (frontend/src/lib/writeProtection.ts, `needsWritableConfirmation`) mirrors this rule.
+    """
+    if new_read_only:
+        return False
+    saved_production = is_production_env(saved_env)
+    new_production = is_production_env(new_env)
+    unlocks = saved_read_only and (saved_production or new_production)
+    was_writable_production = saved_production and not saved_read_only
+    return unlocks or (new_production and not was_writable_production)
+
+
 class ClusterUpdate(ClusterInput):
-    """API update body. `read_only` omitted (or null) keeps the saved value instead of following
-    env, and turning it off on a production cluster needs the cluster name in `confirm_name`."""
+    """API update body. `read_only` omitted (or null) keeps the saved value, except that moving to
+    a production env from anything but a writable production cluster makes it read-only (as a
+    create would). Ending writable on production needs the cluster name in `confirm_name` unless
+    the cluster already was writable on production (`needs_writable_confirmation`)."""
 
     read_only: bool | None = Field(
-        default=None, description="Omitted or null keeps the saved value"
+        default=None,
+        description="Omitted or null keeps the saved value; moving to a production env from "
+        "anything but a writable production cluster makes it true",
     )
     confirm_name: str | None = Field(
         default=None,
-        description="Must equal the saved cluster name to turn read_only off when the saved or "
-        "the new env is a production env",
+        description="Must equal the saved cluster name when the result is writable and either the "
+        "saved cluster was read-only with the saved or new env a production env, or the new env "
+        "is a production env and the saved cluster was not writable on production",
     )
 
-    # Same name as the base validator, so it replaces it: an update never derives from env.
+    # Same name as the base validator, so it replaces it: `resolve` decides against the saved value.
     @model_validator(mode="before")
     @classmethod
     def _read_only_defaults_from_env(cls, data: Any) -> Any:
         return data
 
     def resolve(self, saved: ClusterConfig) -> ClusterInput:
-        """The input to save over `saved`; refuses an unconfirmed switch-off on production."""
-        read_only = saved.read_only if self.read_only is None else self.read_only
-        production = is_production_env(saved.env) or is_production_env(self.env)
-        if saved.read_only and not read_only and production and self.confirm_name != saved.name:
+        """The input to save over `saved`; refuses an unconfirmed writable production result."""
+        read_only = self.read_only
+        if read_only is None:
+            becomes_production = is_production_env(self.env) and not (
+                is_production_env(saved.env) and not saved.read_only
+            )
+            read_only = True if becomes_production else saved.read_only
+        if (
+            needs_writable_confirmation(saved.env, saved.read_only, self.env, read_only)
+            and self.confirm_name != saved.name
+        ):
             raise ValidationFailed(
                 f"confirm_name: type {saved.name!r} to make this production cluster writable",
                 code="confirmation_mismatch",

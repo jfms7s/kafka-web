@@ -14,6 +14,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Field } from '../components/Field'
 import { useToast } from '../components/Toasts'
 import { FORM_INPUT } from '../components/styles'
+import { isProductionEnv, needsWritableConfirmation } from '../lib/writeProtection'
 
 type Protocol = ClusterInput['security_protocol'] & string
 type Mechanism = ClusterInput['sasl_mechanism'] & string
@@ -41,10 +42,6 @@ const TLS_FIELDS = ['truststore', 'truststore_password']
 
 const usesTls = (p: Protocol) => p === 'SSL' || p === 'SASL_SSL'
 const usesSasl = (p: Protocol) => p === 'SASL_PLAINTEXT' || p === 'SASL_SSL'
-// Same rule as the backend's PRODUCTION_ENVS (config/models.py), which applies it when
-// read_only is omitted; the form always sends read_only, so it applies the rule itself.
-const PRODUCTION_ENVS = ['prd', 'prod', 'production']
-const isProductionEnv = (env: string) => PRODUCTION_ENVS.includes(env.trim().toLowerCase())
 
 interface FormState {
   name: string
@@ -155,7 +152,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
   const [readOnlyTouched, setReadOnlyTouched] = useState(false)
   const [errors, setErrors] = useState<FieldErrors>({})
   const [testResult, setTestResult] = useState<TestResult | null>(null)
-  /** An edit that turns read-only off on a production cluster, waiting for the typed name. */
+  /** An edit that leaves a cluster writable on production, waiting for the typed name. */
   const [awaitingName, setAwaitingName] = useState<ClusterInput | null>(null)
 
   // Any edit invalidates a previous or pending test: its verdict was about the values as they were
@@ -261,10 +258,10 @@ function FormBody({ saved }: { saved?: ClusterView }) {
     event.preventDefault()
     const input = build()
     if (!input) return
-    // The server only turns read-only off on a production cluster (saved or new env) when the
-    // cluster name is typed again, so the save waits for that.
-    const production = editing && (isProductionEnv(saved.env) || isProductionEnv(input.env))
-    if (production && saved.read_only && !input.read_only) {
+    // A cluster can only be, or stay, writable on production without the typed name if it already
+    // was writable on production; otherwise the server refuses the save without `confirm_name`, so
+    // it waits for the name. The rule (a) / (b) is spelled out on `needsWritableConfirmation`.
+    if (editing && needsWritableConfirmation(saved, { env: input.env, read_only: input.read_only ?? false })) {
       setAwaitingName(input)
       return
     }
@@ -528,7 +525,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
       <ConfirmDialog
         open={awaitingName !== null}
         title="Make a production cluster writable"
-        description={`Saving turns read-only off for ${saved?.name ?? ''}: publishing, offset resets and group changes will be allowed on it.`}
+        description={`Saving leaves ${saved?.name ?? ''} writable, with a production env before or after the edit: publishing, offset resets and group changes will be allowed on it.`}
         expected={saved?.name ?? ''}
         confirmLabel="Make writable"
         busy={saving}

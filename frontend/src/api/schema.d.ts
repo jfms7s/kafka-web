@@ -326,8 +326,10 @@ export interface components {
         };
         /**
          * ClusterUpdate
-         * @description API update body. `read_only` omitted (or null) keeps the saved value instead of following
-         *     env, and turning it off on a production cluster needs the cluster name in `confirm_name`.
+         * @description API update body. `read_only` omitted (or null) keeps the saved value, except that moving to
+         *     a production env from anything but a writable production cluster makes it read-only (as a
+         *     create would). Ending writable on production needs the cluster name in `confirm_name` unless
+         *     the cluster already was writable on production (`needs_writable_confirmation`).
          */
         ClusterUpdate: {
             /** Name */
@@ -350,7 +352,7 @@ export interface components {
             sasl_username?: string | null;
             /**
              * Read Only
-             * @description Omitted or null keeps the saved value
+             * @description Omitted or null keeps the saved value; moving to a production env from anything but a writable production cluster makes it true
              */
             read_only?: boolean | null;
             /** Extra */
@@ -365,7 +367,7 @@ export interface components {
             truststore_password?: string | null;
             /**
              * Confirm Name
-             * @description Must equal the saved cluster name to turn read_only off when the saved or the new env is a production env
+             * @description Must equal the saved cluster name when the result is writable and either the saved cluster was read-only with the saved or new env a production env, or the new env is a production env and the saved cluster was not writable on production
              */
             confirm_name?: string | null;
         };

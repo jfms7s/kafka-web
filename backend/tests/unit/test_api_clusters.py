@@ -397,6 +397,76 @@ def test_turning_off_read_only_while_changing_env_needs_the_name_if_either_env_i
     assert accepted.json()["read_only"] is False
 
 
+def test_relabelling_production_through_another_env_never_makes_it_writable_unconfirmed(
+    client: TestClient,
+):
+    """prd read-only -> stg (kept) -> stg writable (no production, allowed) -> prod again."""
+    client.post("/api/clusters", json=plaintext_body(name="p", env="prd"))
+    to_stg = client.put("/api/clusters/p", json=plaintext_body(name="p", env="stg"))
+    assert to_stg.status_code == 200, to_stg.text
+    assert to_stg.json()["read_only"] is True
+    writable = client.put(
+        "/api/clusters/p", json=plaintext_body(name="p", env="stg", read_only=False)
+    )
+    assert writable.status_code == 200, writable.text
+    assert writable.json()["read_only"] is False
+
+    refused = client.put(
+        "/api/clusters/p", json=plaintext_body(name="p", env="prod", read_only=False)
+    )
+    assert_error(refused, 422, "confirmation_mismatch", "confirm_name")
+    assert client.get("/api/clusters/p").json()["env"] == "stg"
+
+    relabelled = client.put("/api/clusters/p", json=plaintext_body(name="p", env="prod"))
+    assert relabelled.status_code == 200, relabelled.text
+    assert relabelled.json()["read_only"] is True
+
+
+@pytest.mark.parametrize("omitted", [{}, {"read_only": None}], ids=["absent", "null"])
+@pytest.mark.parametrize("saved_read_only", [False, True])
+def test_moving_to_production_without_read_only_makes_it_read_only(
+    client: TestClient, omitted: dict, saved_read_only: bool
+):
+    client.post("/api/clusters", json=plaintext_body(env="stg", read_only=saved_read_only))
+
+    response = client.put("/api/clusters/dev", json=plaintext_body(env="prod", **omitted))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["read_only"] is True
+    assert read_only_of(client, "dev") is True
+
+
+def test_moving_a_writable_cluster_to_production_and_keeping_it_writable_needs_the_name(
+    client: TestClient,
+):
+    client.post("/api/clusters", json=plaintext_body(env="stg", read_only=False))
+
+    refused = client.put("/api/clusters/dev", json=plaintext_body(env="prod", read_only=False))
+    assert_error(refused, 422, "confirmation_mismatch", "confirm_name")
+    assert client.get("/api/clusters/dev").json()["env"] == "stg"
+
+    body = plaintext_body(env="prod", read_only=False, confirm_name="dev")
+    accepted = client.put("/api/clusters/dev", json=body)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["read_only"] is False
+    assert accepted.json()["env"] == "prod"
+
+
+@pytest.mark.parametrize("read_only", [{}, {"read_only": None}, {"read_only": False}])
+@pytest.mark.parametrize("new_env", ["prd", "production"])
+def test_a_writable_production_cluster_is_edited_without_the_name(
+    client: TestClient, read_only: dict, new_env: str
+):
+    client.post("/api/clusters", json=plaintext_body(name="p", env="prd", read_only=False))
+
+    body = plaintext_body(name="p", env=new_env, region="eu", **read_only)
+    response = client.put("/api/clusters/p", json=body)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["read_only"] is False
+    assert response.json()["region"] == "eu"
+
+
 def test_the_confirmation_is_checked_against_the_saved_name(client: TestClient):
     client.post("/api/clusters", json=plaintext_body(name="p", env="prd"))
 

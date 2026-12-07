@@ -200,3 +200,55 @@ def test_update_racing_a_connect_leaves_no_stale_connection(
 
     assert not registry.is_connected("dev")
     assert registry.get("dev").client_config["bootstrap.servers"] == "b2:9092"
+
+
+def test_update_resolves_read_only_against_the_record_it_overwrites(
+    store: ClusterStore,
+    registry: ConnectionRegistry,
+    manager: ClusterManager,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """An edit without read_only racing one that sets it must not write the older value back."""
+    store.create(plaintext("p", env="prd", read_only=False))
+    disconnect = registry.disconnect
+    raced: list[str] = []
+
+    def racing_disconnect(name: str) -> None:
+        if not raced:  # another request turns read-only on after this edit was checked
+            raced.append(name)
+            store.update(name, plaintext("p", env="prd", read_only=True))
+        disconnect(name)
+
+    monkeypatch.setattr(registry, "disconnect", racing_disconnect)
+
+    manager.update(
+        "p", ClusterUpdate(name="p", env="prd", bootstrap_servers="b1:9092", region="eu")
+    )
+
+    saved = store.get("p")
+    assert (saved.region, saved.read_only) == ("eu", True)
+
+
+def test_an_update_refused_under_the_lock_saves_nothing(
+    store: ClusterStore, registry: ConnectionRegistry, monkeypatch: pytest.MonkeyPatch
+):
+    """The checked record changed between the early check and the write: the write re-checks."""
+    store.create(plaintext("p", env="prd", read_only=False))
+    disconnect = registry.disconnect
+    raced: list[str] = []
+
+    def racing_disconnect(name: str) -> None:
+        if not raced:
+            raced.append(name)
+            store.update(name, plaintext("p", env="prd", read_only=True))
+        disconnect(name)
+
+    monkeypatch.setattr(registry, "disconnect", racing_disconnect)
+    manager = ClusterManager(store, registry)
+
+    edit = ClusterUpdate(name="p", env="prd", bootstrap_servers="b1:9092", read_only=False)
+    with pytest.raises(ValidationFailed) as info:
+        manager.update("p", edit)
+
+    assert (info.value.code, info.value.field) == ("confirmation_mismatch", "confirm_name")
+    assert store.get("p").read_only is True

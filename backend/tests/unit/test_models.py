@@ -7,6 +7,7 @@ from kafka_web.config.models import (
     ClusterConfig,
     ClusterInput,
     ClusterUpdate,
+    needs_writable_confirmation,
 )
 from kafka_web.errors import AppError, ValidationFailed
 
@@ -284,6 +285,28 @@ def test_explicit_read_only_true_stays_on_other_envs():
 def test_read_only_default_applies_to_config_and_input():
     assert ClusterConfig(name="p", env="prod", bootstrap_servers="b:1").read_only is True
     assert ClusterInput(name="p", env="prod", bootstrap_servers="b:1").read_only is True
+
+
+# (saved env, saved read_only, new env, new read_only) -> name needed. The form's copy of the rule
+# has the same table (frontend/src/lib/writeProtection.test.ts).
+@pytest.mark.parametrize(
+    ("saved_env", "saved_ro", "new_env", "new_ro", "needed"),
+    [
+        ("prd", True, "prd", False, True),  # (a) unlock on production
+        ("prd", True, "stg", False, True),  # (a) unlock while leaving production
+        ("stg", True, "prod", False, True),  # (a) and (b)
+        ("stg", False, "prod", False, True),  # (b) a writable cluster moved to production
+        ("prd", False, "prod", False, False),  # already writable on production
+        ("prd", False, "stg", False, False),  # leaving production stays writable
+        ("stg", True, "stg", False, False),  # no production on either side
+        ("prd", True, "prd", True, False),  # the result is read-only
+        ("stg", False, "prod", True, False),
+    ],
+)
+def test_needs_writable_confirmation(
+    saved_env: str, saved_ro: bool, new_env: str, new_ro: bool, needed: bool
+):
+    assert needs_writable_confirmation(saved_env, saved_ro, new_env, new_ro) is needed
 
 
 def test_an_update_does_not_derive_read_only_from_env():
