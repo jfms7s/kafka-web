@@ -854,11 +854,12 @@ class SlowCoordinatorAdmin(FakeGroupAdmin):
 def test_a_coordinator_that_never_settles_gives_up_within_the_timeout(clock: FakeClock) -> None:
     admin = empty_group_admin()
     admin.describe_failures = [kafka_exc(KafkaError.NOT_COORDINATOR)] * 1000
+    started = clock.now
 
     with pytest.raises(BrokerError):
         describe_group(admin, "g", timeout=1.0)
     assert 1 < admin.describe_calls < 1000
-    assert clock.now - 1000.0 <= 1.0
+    assert clock.now - started <= 1.0
 
 
 @pytest.mark.parametrize("took", [4.0, 9.5])
