@@ -5,7 +5,7 @@ import { clustersKey } from './clusters'
 
 export type TopicSummary = components['schemas']['TopicSummaryView']
 export type TopicConfig = components['schemas']['TopicConfigView']
-export type ConfigEntry = components['schemas']['ConfigEntryItem']
+export type ConfigEntry = components['schemas']['ConfigEntryView']
 export type PartitionDetail = components['schemas']['PartitionView']
 
 /** Topic names are `[a-zA-Z0-9._-]`, but encode anyway: the name goes into a URL path segment. */

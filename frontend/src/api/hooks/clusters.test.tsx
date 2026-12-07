@@ -67,7 +67,7 @@ describe('cluster queries', () => {
 const NO_CONTENT = () => new Response(null, { status: 204 })
 const CLUSTER = () => Response.json(clusterView())
 const CREATED = () => Response.json(clusterView(), { status: 201 })
-const TESTED = () => Response.json({ ok: true } satisfies Schema<'ConnectionTestResult'>)
+const TESTED = () => Response.json({ ok: true } satisfies Schema<'ConnectionTestView'>)
 
 // Each case wraps a hook into a zero-argument trigger.
 const cases = [

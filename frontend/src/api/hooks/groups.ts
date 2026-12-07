@@ -5,12 +5,12 @@ import { clustersKey } from './clusters'
 
 export type GroupSummary = components['schemas']['GroupSummaryView']
 export type GroupDetail = components['schemas']['GroupDetailView']
-export type GroupMember = components['schemas']['MemberItem']
-export type GroupOffset = components['schemas']['OffsetItem']
+export type GroupMember = components['schemas']['MemberView']
+export type GroupOffset = components['schemas']['OffsetView']
 export type CreateGroupRequest = components['schemas']['CreateGroupRequest']
 export type ResetStrategy = components['schemas']['ResetRequest']['strategy']
-export type PartitionTarget = components['schemas']['PartitionTarget']
-export type ResetTarget = components['schemas']['ResetTargetItem']
+export type PartitionTarget = components['schemas']['PartitionTargetRequest']
+export type ResetTarget = components['schemas']['ResetTargetView']
 
 export const groupsPath = (cluster: string, group?: string) =>
   `/c/${encodeURIComponent(cluster)}/groups${group === undefined ? '' : `/${encodeURIComponent(group)}`}`

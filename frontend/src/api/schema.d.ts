@@ -258,8 +258,8 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** AssignmentItem */
-        AssignmentItem: {
+        /** AssignmentView */
+        AssignmentView: {
             /** Topic */
             topic: string;
             /** Partition */
@@ -359,8 +359,8 @@ export interface components {
             /** Connected */
             connected: boolean;
         };
-        /** ConfigEntryItem */
-        ConfigEntryItem: {
+        /** ConfigEntryView */
+        ConfigEntryView: {
             /** Name */
             name: string;
             /** Value */
@@ -374,8 +374,8 @@ export interface components {
             /** Sensitive */
             sensitive: boolean;
         };
-        /** ConnectionTestResult */
-        ConnectionTestResult: {
+        /** ConnectionTestView */
+        ConnectionTestView: {
             /** Ok */
             ok: boolean;
         };
@@ -437,9 +437,9 @@ export interface components {
             /** Type */
             type: string;
             /** Members */
-            members: components["schemas"]["MemberItem"][];
+            members: components["schemas"]["MemberView"][];
             /** Offsets */
-            offsets: components["schemas"]["OffsetItem"][];
+            offsets: components["schemas"]["OffsetView"][];
         };
         /** GroupListView */
         GroupListView: {
@@ -468,8 +468,8 @@ export interface components {
             key: string;
             value: components["schemas"]["Decoded"];
         };
-        /** MemberItem */
-        MemberItem: {
+        /** MemberView */
+        MemberView: {
             /** Member Id */
             member_id: string;
             /** Client Id */
@@ -477,7 +477,7 @@ export interface components {
             /** Host */
             host: string;
             /** Assignments */
-            assignments: components["schemas"]["AssignmentItem"][];
+            assignments: components["schemas"]["AssignmentView"][];
         };
         /** MessageListView */
         MessageListView: {
@@ -502,8 +502,13 @@ export interface components {
             /** Headers */
             headers: components["schemas"]["HeaderView"][];
         };
-        /** OffsetItem */
-        OffsetItem: {
+        /** OffsetListView */
+        OffsetListView: {
+            /** Offsets */
+            offsets: components["schemas"]["OffsetView"][];
+        };
+        /** OffsetView */
+        OffsetView: {
             /** Topic */
             topic: string;
             /** Partition */
@@ -515,13 +520,8 @@ export interface components {
             /** Lag */
             lag: number | null;
         };
-        /** OffsetListView */
-        OffsetListView: {
-            /** Offsets */
-            offsets: components["schemas"]["OffsetItem"][];
-        };
-        /** PartitionTarget */
-        PartitionTarget: {
+        /** PartitionTargetRequest */
+        PartitionTargetRequest: {
             /** Partition */
             partition: number;
             /**
@@ -569,7 +569,7 @@ export interface components {
         /** ResetPreviewView */
         ResetPreviewView: {
             /** Targets */
-            targets: components["schemas"]["ResetTargetItem"][];
+            targets: components["schemas"]["ResetTargetView"][];
         };
         /** ResetRequest */
         ResetRequest: {
@@ -589,7 +589,7 @@ export interface components {
              * Partitions
              * @description Partitions to reset (omitted: every partition); to_offset needs it
              */
-            partitions?: components["schemas"]["PartitionTarget"][] | null;
+            partitions?: components["schemas"]["PartitionTargetRequest"][] | null;
             /**
              * Shift
              * @description shift_by only; negative rewinds
@@ -601,8 +601,8 @@ export interface components {
              */
             confirm?: string | null;
         };
-        /** ResetTargetItem */
-        ResetTargetItem: {
+        /** ResetTargetView */
+        ResetTargetView: {
             /** Topic */
             topic: string;
             /** Partition */
@@ -641,7 +641,7 @@ export interface components {
             /** Replication Factor */
             replication_factor: number;
             /** Entries */
-            entries: components["schemas"]["ConfigEntryItem"][];
+            entries: components["schemas"]["ConfigEntryView"][];
         };
         /** TopicListView */
         TopicListView: {
@@ -824,7 +824,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ConnectionTestResult"];
+                    "application/json": components["schemas"]["ConnectionTestView"];
                 };
             };
             /** @description Validation Error */
