@@ -121,10 +121,13 @@ from the keyring, is shown as *unusable* with the reason.
   setup (metadata, offsets) plus `timeout` of collection, and stops early once every partition has
   reached the end offset seen at the start.
 - Live stream: a bounded queue (1,000 messages, 64 MiB). A `latest` tail drops the oldest messages
-  under pressure and tells the client how many. A replay (`offset` or `timestamp` start) pauses the
-  consumer while the queue is full and resumes it once the browser has drained half, so it delivers
-  every message from the start point, at the browser's pace, with nothing dropped. If all brokers
-  become unreachable the stream ends with an error frame instead of hanging.
+  under pressure and tells the client how many. A replay (`offset` or `timestamp` start) drops
+  nothing: while the queue is full the worker stops polling (it holds the one message it already
+  has) until the browser has made room, and librdkafka's bounded prefetch then stops fetching, so
+  a replay runs at the pace the browser takes messages, with a few thousand messages read ahead.
+  A stalled browser means a stalled replay: a broker failure is only noticed once polling
+  resumes (a stop is honoured at once). If all brokers become unreachable the stream ends with an
+  error frame instead of hanging.
 - Group ids: creating a group refuses ids containing `/` and the ids `.` and `..` (`422` on
   `group_id`), because the group routes take the id as one path segment. A group with `/` in its id
   that another tool created is listed but can't be opened, reset or deleted in kafka-web; use

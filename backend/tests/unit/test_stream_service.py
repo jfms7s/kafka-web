@@ -1,5 +1,6 @@
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -171,35 +172,27 @@ def test_queue_is_thread_safe_under_concurrent_puts_and_drains() -> None:
     assert kept + len(items) + dropped + lost == 10_000
 
 
-def test_queue_reports_when_it_is_at_a_bound_and_when_it_is_below_half_of_both() -> None:
-    queue = BoundedDropQueue(maxsize=4, max_bytes=100, size_of=lambda item: item)
-    assert not queue.at_bound() and queue.below_half()
+def test_try_put_refuses_instead_of_dropping_at_either_bound() -> None:
+    queue = BoundedDropQueue(maxsize=3, max_bytes=100, size_of=lambda item: item)
+    assert queue.try_put(10) and queue.try_put(10) and queue.try_put(10)
+    assert not queue.try_put(1)  # the count bound
 
-    queue.put(10)
-    queue.put(10)
-    assert not queue.at_bound() and not queue.below_half()  # 2 of 4 items is not below half
-    queue.put(10)
-    queue.put(10)
-    assert queue.at_bound()
+    items, dropped = queue.drain(max_items=3)
+    assert items == [10, 10, 10] and dropped == 0
 
-    queue.drain(max_items=3)
-    assert queue.below_half()
-
-    queue.put(60)  # the byte bound: 70 of 100 bytes
-    assert not queue.below_half() and not queue.at_bound()
-    queue.put(30)
-    assert queue.at_bound()
-
-
-def test_queue_overshoot_defers_dropping_to_a_multiple_of_the_bounds() -> None:
-    queue = BoundedDropQueue(maxsize=2)
-    for i in range(5):
-        queue.put(view(i), overshoot=2)
-
+    assert queue.try_put(60)
+    assert not queue.try_put(50)  # the byte bound: 110 of 100
+    assert queue.try_put(40)
     items, dropped = queue.drain()
+    assert items == [60, 40] and dropped == 0
 
-    assert [m.offset() for m in items] == [1, 2, 3, 4]
-    assert dropped == 1
+
+def test_try_put_takes_a_single_item_over_the_byte_bound_into_an_empty_queue() -> None:
+    queue = BoundedDropQueue(maxsize=3, max_bytes=100, size_of=lambda item: item)
+
+    assert queue.try_put(500)
+    assert not queue.try_put(1)
+    assert queue.drain() == ([500], 0)
 
 
 # --- StreamWorker -----------------------------------------------------------------------------
@@ -716,15 +709,25 @@ def test_stream_consumer_never_auto_creates_topics_whatever_the_client_config() 
 
 
 class SizeTrackingQueue(BoundedDropQueue):
-    """Remembers the most items it ever held."""
+    """Remembers the most items and bytes it ever held."""
 
     def __init__(self, **kwargs: Any):
         super().__init__(**kwargs)
         self.peak = 0
+        self.peak_bytes = 0
 
-    def put(self, item: Any, overshoot: int = 1) -> None:
-        super().put(item, overshoot)
+    def _note(self) -> None:
         self.peak = max(self.peak, len(self._items))
+        self.peak_bytes = max(self.peak_bytes, self._bytes)
+
+    def put(self, item: Any) -> None:
+        super().put(item)
+        self._note()
+
+    def try_put(self, item: Any) -> bool:
+        queued = super().try_put(item)
+        self._note()
+        return queued
 
 
 def drain_slowly(
@@ -742,14 +745,21 @@ def drain_slowly(
     return received, dropped
 
 
+def wait_until(condition: Callable[[], bool], timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return condition()
+
+
 @pytest.mark.parametrize(
     "params",
     [StreamParams(start="timestamp", timestamp=0), StreamParams(start="offset", offset=0)],
 )
-def test_a_replay_pauses_the_consumer_and_delivers_every_message_in_order(
+def test_a_replay_delivers_every_message_in_order_and_never_exceeds_the_bound(
     params: StreamParams,
 ) -> None:
-    consumers = LiveConsumers(marks={0: (0, 5000)}, times={0: 0}, paused_leak=150)
+    consumers = LiveConsumers(marks={0: (0, 5000)}, times={0: 0})
     queue = SizeTrackingQueue()
     worker, _, stop = start_worker(consumers, params, queue=queue)
     consumer = started(consumers)
@@ -760,89 +770,11 @@ def test_a_replay_pauses_the_consumer_and_delivers_every_message_in_order(
 
     assert [m.offset() for m in received] == list(range(5000))
     assert dropped == 0
-    assert consumer.pause_calls and consumer.resume_calls
-    assert queue.peak <= 2 * stream_service.QUEUE_SIZE
+    assert queue.peak == stream_service.QUEUE_SIZE  # reached, and never more
     assert worker.error is None
 
 
-def test_pause_and_resume_take_the_assigned_partitions_and_run_on_the_worker_thread() -> None:
-    consumers = LiveConsumers(marks={0: (0, 300), 1: (0, 300)}, times={0: 0, 1: 0})
-    queue = BoundedDropQueue(maxsize=50)
-    worker, _, stop = start_worker(
-        consumers, StreamParams(start="timestamp", timestamp=0), queue=queue
-    )
-    consumer = started(consumers)
-    consumer.feed(*[view(i) for i in range(300)])
-
-    drain_slowly(queue, 300)
-    stopped(worker, stop)
-
-    assert consumer.pause_calls and consumer.resume_calls
-    for partitions, thread in consumer.pause_calls + consumer.resume_calls:
-        assert partitions == [("orders", 0), ("orders", 1)]
-        assert thread == worker.name
-
-
-def test_a_replay_also_pauses_at_the_byte_bound() -> None:
-    consumers = LiveConsumers(marks={0: (0, 100)}, times={0: 0})
-    queue = BoundedDropQueue(maxsize=1000, max_bytes=500)  # ~ 100 messages of 8 bytes
-    worker, _, stop = start_worker(
-        consumers, StreamParams(start="timestamp", timestamp=0), queue=queue
-    )
-    consumer = started(consumers)
-    consumer.feed(*[FakeMessage(offset=i, value=b"x" * 100) for i in range(40)])
-
-    deadline = time.monotonic() + 2
-    while not consumer.pause_calls and time.monotonic() < deadline:
-        time.sleep(0.01)
-    received, dropped = drain_slowly(queue, 40)
-    stopped(worker, stop)
-
-    assert consumer.pause_calls
-    assert [m.offset() for m in received] == list(range(40))
-    assert dropped == 0
-
-
-def test_a_paused_replay_evicts_only_beyond_the_overshoot_cap() -> None:
-    consumers = LiveConsumers(marks={0: (0, 100)}, times={0: 0}, paused_leak=1000)
-    queue = SizeTrackingQueue(maxsize=10)
-    worker, _, stop = start_worker(
-        consumers, StreamParams(start="timestamp", timestamp=0), queue=queue
-    )
-    consumer = started(consumers)
-    consumer.feed(*[view(i) for i in range(100)])
-
-    deadline = time.monotonic() + 2
-    while len(consumer._inbox.queue) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    items, dropped = queue.drain(1000)
-    stopped(worker, stop)
-
-    assert queue.peak == 20  # 2x the bound, never more
-    assert dropped == 80
-    assert [m.offset() for m in items] == list(range(80, 100))
-
-
-def test_a_latest_tail_never_pauses_and_still_drops_the_oldest() -> None:
-    consumers = LiveConsumers()
-    queue = BoundedDropQueue(maxsize=50)
-    worker, _, stop = start_worker(consumers, queue=queue)
-    consumer = started(consumers)
-    consumer.feed(*[view(i) for i in range(500)])
-
-    deadline = time.monotonic() + 2
-    while len(consumer._inbox.queue) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    time.sleep(POLL_S)
-    items, dropped = queue.drain(1000)
-    stopped(worker, stop)
-
-    assert dropped == 450
-    assert [m.offset() for m in items] == list(range(450, 500))
-    assert not consumer.pause_calls
-
-
-def test_a_stop_while_paused_ends_promptly_and_closes_the_consumer() -> None:
+def test_a_replay_with_a_full_queue_stops_polling_and_holds_one_message() -> None:
     consumers = LiveConsumers(marks={0: (0, 100)}, times={0: 0})
     queue = BoundedDropQueue(maxsize=10)
     worker, _, stop = start_worker(
@@ -850,22 +782,74 @@ def test_a_stop_while_paused_ends_promptly_and_closes_the_consumer() -> None:
     )
     consumer = started(consumers)
     consumer.feed(*[view(i) for i in range(100)])
-    deadline = time.monotonic() + 2
-    while not consumer.paused and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert consumer.paused
+
+    assert wait_until(lambda: consumer.polled == 11)  # a full queue, and the one held
+    time.sleep(0.2)
+    assert consumer.polled == 11  # nothing more is read while the browser does not drain
+
+    received, dropped = drain_slowly(queue, 100)
+    stopped(worker, stop)
+
+    assert [m.offset() for m in received] == list(range(100))
+    assert dropped == 0
+
+
+def test_a_replay_holds_a_message_that_would_pass_the_byte_bound() -> None:
+    consumers = LiveConsumers(marks={0: (0, 100)}, times={0: 0})
+    queue = SizeTrackingQueue(maxsize=1000, max_bytes=500)
+    worker, _, stop = start_worker(
+        consumers, StreamParams(start="timestamp", timestamp=0), queue=queue
+    )
+    consumer = started(consumers)
+    consumer.feed(*[FakeMessage(offset=i, value=b"x" * 100) for i in range(40)])
+
+    assert wait_until(lambda: consumer.polled == 6)  # 5 x ~100 bytes fit, the 6th is held
+    time.sleep(0.2)
+    assert consumer.polled == 6
+    received, dropped = drain_slowly(queue, 40)
+    stopped(worker, stop)
+
+    assert [m.offset() for m in received] == list(range(40))
+    assert dropped == 0
+    assert queue.peak_bytes <= 500
+
+
+def test_a_latest_tail_keeps_polling_and_drops_the_oldest() -> None:
+    consumers = LiveConsumers()
+    queue = BoundedDropQueue(maxsize=50)
+    worker, _, stop = start_worker(consumers, queue=queue)
+    consumer = started(consumers)
+    consumer.feed(*[view(i) for i in range(500)])
+
+    assert wait_until(lambda: consumer.polled == 500)
+    items, dropped = queue.drain(1000)
+    stopped(worker, stop)
+
+    assert dropped == 450
+    assert [m.offset() for m in items] == list(range(450, 500))
+
+
+def test_a_stop_while_a_message_is_held_ends_promptly_and_closes_the_consumer() -> None:
+    consumers = LiveConsumers(marks={0: (0, 100)}, times={0: 0})
+    queue = BoundedDropQueue(maxsize=10)
+    worker, _, stop = start_worker(
+        consumers, StreamParams(start="timestamp", timestamp=0), queue=queue
+    )
+    consumer = started(consumers)
+    consumer.feed(*[view(i) for i in range(100)])
+    assert wait_until(lambda: consumer.polled == 11)
 
     began = time.monotonic()
     stop.set()
     worker.join(timeout=2)
 
     assert not worker.is_alive()
-    assert time.monotonic() - began < POLL_S + 0.1
+    assert time.monotonic() - began < 0.2  # far below a poll interval: the held wait is short
     assert consumer.closed
     assert worker.error is None
 
 
-def test_an_error_while_paused_ends_the_stream() -> None:
+def test_an_error_queued_while_a_message_is_held_ends_the_stream_once_polling_resumes() -> None:
     consumers = LiveConsumers(marks={0: (0, 100)}, times={0: 0})
     queue = BoundedDropQueue(maxsize=10)
     worker, _, _ = start_worker(
@@ -873,12 +857,12 @@ def test_an_error_while_paused_ends_the_stream() -> None:
     )
     consumer = started(consumers)
     consumer.feed(*[view(i) for i in range(100)])
-    deadline = time.monotonic() + 2
-    while not consumer.paused and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert consumer.paused
+    assert wait_until(lambda: consumer.polled == 11)
 
-    consumer.queue_error(KafkaError(KafkaError.SASL_AUTHENTICATION_FAILED))
+    consumer.queue_error(KafkaError(KafkaError.SASL_AUTHENTICATION_FAILED))  # served by a poll
+    time.sleep(0.2)
+    assert worker.is_alive()  # not polling, so not seen yet
+    queue.drain(100)  # the browser catches up: the held message goes in, polling resumes
     worker.join(timeout=2)
 
     assert not worker.is_alive()
