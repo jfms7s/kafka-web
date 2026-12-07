@@ -22,20 +22,13 @@ const MECHANISMS: Mechanism[] = ['PLAIN', 'SCRAM-SHA-256', 'SCRAM-SHA-512']
 const TRUSTSTORE_REQUIRED = 'Truststore is required for TLS'
 const NO_PASSWORD = 'Password is required (none is saved)'
 const KEEP_HINT = 'Leave blank to keep the saved value'
-/** The API field names this form shows an error under; errors for any other field are toasted. */
-const FORM_FIELDS = [
-  'name',
-  'env',
-  'region',
-  'bootstrap_servers',
-  'security_protocol',
-  'sasl_mechanism',
-  'sasl_username',
-  'sasl_password',
-  'truststore',
-  'truststore_password',
-  'extra',
-]
+/**
+ * The API field names this form shows an error under, when their input is rendered; errors for
+ * any other field, or for a field whose fieldset is hidden, are toasted.
+ */
+const BASE_FIELDS = ['name', 'env', 'region', 'bootstrap_servers', 'security_protocol', 'extra']
+const SASL_FIELDS = ['sasl_mechanism', 'sasl_username', 'sasl_password']
+const TLS_FIELDS = ['truststore', 'truststore_password']
 
 const usesTls = (p: Protocol) => p === 'SSL' || p === 'SASL_SSL'
 const usesSasl = (p: Protocol) => p === 'SASL_PLAINTEXT' || p === 'SASL_SSL'
@@ -162,6 +155,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
 
   const tls = usesTls(form.protocol)
   const sasl = usesSasl(form.protocol)
+  const shownFields = [...BASE_FIELDS, ...(sasl ? SASL_FIELDS : []), ...(tls ? TLS_FIELDS : [])]
   const hasSavedPassword = saved?.has_sasl_password === true
   const hasSavedTruststore = editing && (saved.truststore?.length ?? 0) > 0
 
@@ -231,7 +225,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
       await (editing ? update.mutateAsync(input) : create.mutateAsync(input))
       await navigate('/')
     } catch (error) {
-      applyFieldError(error, FORM_FIELDS, setErrors, toast.error)
+      applyFieldError(error, shownFields, setErrors, toast.error)
     }
   }
 
@@ -245,7 +239,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
     } catch (error) {
       // The status line below reports every failure, so nothing is toasted; a known field also
       // gets the error under its input.
-      applyFieldError(error, FORM_FIELDS, setErrors, () => {})
+      applyFieldError(error, shownFields, setErrors, () => {})
       setTestResult({ ok: false, message: error instanceof Error ? error.message : 'Test failed' })
     }
   }

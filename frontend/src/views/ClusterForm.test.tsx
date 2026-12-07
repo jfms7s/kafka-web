@@ -227,6 +227,20 @@ describe('ClusterForm create', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument() // field error, not a toast
   })
 
+  it.each([
+    ['sasl_password', 'SASL password is wrong'],
+    ['truststore', 'Truststore is unreadable'],
+    ['truststore_password', 'Incorrect truststore password'],
+    ['read_only', 'read_only: bad value'],
+    ['extra.foo', 'extra.foo: bad value'],
+  ])('toasts a server error for %s, whose input this PLAINTEXT form does not show', async (field, message) => {
+    mockFetch(() => Response.json({ code: 'validation_failed', message, field }, { status: 422 }))
+    const user = renderForm()
+    await fillBasics(user)
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+  })
+
   it('toasts an error that has no field', async () => {
     mockFetch(() =>
       Response.json({ code: 'cluster_exists', message: "Cluster 'dev' already exists" }, { status: 409 }),
