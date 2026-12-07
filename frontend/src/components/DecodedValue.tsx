@@ -24,19 +24,24 @@ export function DecodedPreview({ value }: { value: Decoded }) {
 
 /**
  * An integer literal of 16+ digits: `JSON.parse` rounds those beyond 2^53, so re-serialising
- * `json_value` would show a different number than the one in the message. (Also matches digits
+ * the parsed value would show a different number than the one in the message. (Also matches digits
  * inside strings, which only costs the pretty-printing.)
  */
 const LARGE_INTEGER = /(^|[^\d.eE+-])-?\d{16,}(?![\d.eE])/
+
+function prettyJson(raw: string): string {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2)
+  } catch {
+    return raw // e.g. nesting deep enough to overflow the browser's parser
+  }
+}
 
 /** The whole thing: pretty-printed when JSON (and lossless), raw text otherwise, flagged when binary. */
 export function DecodedValue({ value }: { value: Decoded }) {
   if (value.encoding === 'null') return NULL_LABEL
   const raw = decodedText(value)
-  const body =
-    value.is_json && !LARGE_INTEGER.test(raw)
-      ? JSON.stringify(value.json_value, null, 2)
-      : raw
+  const body = value.is_json && !LARGE_INTEGER.test(raw) ? prettyJson(raw) : raw
   return (
     <div className="space-y-1">
       {value.encoding === 'base64' && <Base64Badge />}

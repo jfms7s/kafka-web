@@ -427,8 +427,6 @@ export interface components {
             data: string | null;
             /** Is Json */
             is_json: boolean;
-            /** Json Value */
-            json_value?: unknown;
         };
         /** GroupDetailView */
         GroupDetailView: {

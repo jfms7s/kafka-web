@@ -21,9 +21,8 @@ const text = (data: string, json?: unknown) => ({
   encoding: 'utf-8',
   data,
   is_json: json !== undefined,
-  json_value: json ?? null,
 }) satisfies Schema<'Decoded'>
-const NULL = { encoding: 'null', data: null, is_json: false, json_value: null } satisfies Schema<'Decoded'>
+const NULL = { encoding: 'null', data: null, is_json: false } satisfies Schema<'Decoded'>
 
 const messages = [
   {
@@ -41,7 +40,7 @@ const messages = [
     timestamp: 1_700_000_001_000,
     timestamp_type: 'create',
     key: text('beta'),
-    value: { encoding: 'base64', data: '//4A', is_json: false, json_value: null },
+    value: { encoding: 'base64', data: '//4A', is_json: false },
     headers: [],
   },
   {

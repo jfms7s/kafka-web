@@ -7,7 +7,6 @@ const json = (data: string): Decoded => ({
   encoding: 'utf-8',
   data,
   is_json: true,
-  json_value: JSON.parse(data),
 })
 
 describe('DecodedValue', () => {
@@ -41,5 +40,10 @@ describe('DecodedValue', () => {
       <DecodedValue value={json('{"x":0.12345678901234567890}')} />,
     )
     expect(container.querySelector('pre')?.textContent).toContain('\n')
+  })
+
+  it('shows the raw text, without throwing, when an is_json payload does not parse', () => {
+    const { container } = render(<DecodedValue value={json('{"a": ')} />)
+    expect(container.querySelector('pre')?.textContent).toBe('{"a": ')
   })
 })
