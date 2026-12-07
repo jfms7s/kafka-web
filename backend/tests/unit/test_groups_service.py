@@ -1,3 +1,7 @@
+from itertools import pairwise
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
 from confluent_kafka import KafkaError
 
@@ -24,6 +28,7 @@ from kafka_web.services.groups import (
     resolve_targets,
 )
 from tests.fakes import (
+    FakeClock,
     FakeGroupAdmin,
     group_description,
     group_listing,
@@ -817,13 +822,59 @@ def test_committed_offsets_and_alter_retry_too(fast_retries: None) -> None:
     assert len(admin.alter_calls) == 2  # the failed attempt and the one that landed
 
 
-def test_a_coordinator_that_never_settles_gives_up_within_the_timeout() -> None:
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    """The group service's clock; its retry sleeps move it instead of waiting."""
+    clock = FakeClock()
+
+    def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    monkeypatch.setattr(
+        "kafka_web.services.groups.time", SimpleNamespace(monotonic=clock, sleep=sleep)
+    )
+    return clock
+
+
+class SlowCoordinatorAdmin(FakeGroupAdmin):
+    """Each describe spends `took` seconds of `clock`, at most its own timeout, then fails as a
+    moving coordinator does."""
+
+    def __init__(self, clock: FakeClock, took: float) -> None:
+        super().__init__()
+        self.clock = clock
+        self.took = took
+
+    def describe_consumer_groups(self, group_ids: list[str], **kwargs: Any):
+        self.clock.now += min(self.took, kwargs["request_timeout"])
+        self.describe_failures = [kafka_exc(KafkaError.NOT_COORDINATOR)]
+        return super().describe_consumer_groups(group_ids, **kwargs)
+
+
+def test_a_coordinator_that_never_settles_gives_up_within_the_timeout(clock: FakeClock) -> None:
     admin = empty_group_admin()
     admin.describe_failures = [kafka_exc(KafkaError.NOT_COORDINATOR)] * 1000
 
     with pytest.raises(BrokerError):
-        describe_group(admin, "g", timeout=0.3)
+        describe_group(admin, "g", timeout=1.0)
     assert 1 < admin.describe_calls < 1000
+    assert clock.now - 1000.0 <= 1.0
+
+
+@pytest.mark.parametrize("took", [4.0, 9.5])
+def test_coordinator_retries_share_one_timeout(clock: FakeClock, took: float) -> None:
+    # Each retry gets only the time left, so a slow coordinator can't stretch a 10 s call to 20 s.
+    admin = SlowCoordinatorAdmin(clock, took)
+    started = clock.now
+
+    with pytest.raises(BrokerError):
+        describe_group(admin, "g", timeout=10.0)
+
+    assert clock.now - started <= 10.0
+    timeouts = [kwargs["request_timeout"] for kwargs in admin.kwargs_seen]
+    assert len(timeouts) > 1 and timeouts[0] == 10.0
+    assert all(later < earlier for earlier, later in pairwise(timeouts))
+    assert admin.result_timeouts == timeouts
 
 
 def test_other_failures_are_not_retried(fast_retries: None) -> None:
