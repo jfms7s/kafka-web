@@ -83,7 +83,8 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
   const loaded = snapshot.data
   const searchable = useMemo(() => loaded?.map(toSearchable), [loaded])
   // Deferred: typing stays responsive while a large result is filtered.
-  const needle = useDeferredValue(filter.trim().toLowerCase())
+  const deferredFilter = useDeferredValue(filter.trim())
+  const needle = deferredFilter.toLowerCase()
   const shown = useMemo(
     () =>
       searchable && needle
@@ -213,7 +214,7 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
       </div>
       {loaded?.length === 0 && <p className="text-slate-600">No messages found.</p>}
       {loaded && loaded.length > 0 && shown?.length === 0 && (
-        <p className="text-slate-600">No loaded message matches “{filter.trim()}”.</p>
+        <p className="text-slate-600">No loaded message matches “{deferredFilter}”.</p>
       )}
       {shown && shown.length > 0 && <MessageTable messages={shown} />}
     </div>
