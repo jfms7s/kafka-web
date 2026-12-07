@@ -17,7 +17,7 @@ fi
 api_tmp="$(mktemp -d)"
 trap 'rm -rf "$api_tmp"' EXIT
 (cd "$root/backend" && uv run python -m kafka_web.openapi_dump > "$api_tmp/openapi.json")
-(cd "$root/frontend" && npx openapi-typescript "$api_tmp/openapi.json" -o "$api_tmp/schema.d.ts" > /dev/null)
+(cd "$root/frontend" && npx --no-install openapi-typescript "$api_tmp/openapi.json" -o "$api_tmp/schema.d.ts" > /dev/null)
 api_drift=0
 for f in openapi.json schema.d.ts; do
   if ! cmp -s "$api_tmp/$f" "$root/frontend/src/api/$f"; then
