@@ -27,6 +27,8 @@ LOCAL = "http://127.0.0.1:8000"
 WS = "ws://127.0.0.1:8000"
 URL = f"{WS}/api/clusters/dev/topics/orders/stream"
 DEV = {"name": "dev", "env": "dev", "bootstrap_servers": "b1:9092"}
+# Every stop waits out one poll of the fake consumer: the production 0.5 s would slow each test.
+POLL_S = 0.01
 
 
 @pytest.fixture
@@ -42,7 +44,9 @@ def client(
     store.create(ClusterInput.model_validate(DEV))
     fakes = Fakes()
     registry = ConnectionRegistry(store, admin_factory=fakes.admin, producer_factory=fakes.producer)
-    app = create_app(store=store, registry=registry, consumer_factory=consumers)
+    app = create_app(
+        store=store, registry=registry, consumer_factory=consumers, stream_poll_interval=POLL_S
+    )
     with TestClient(app, base_url=LOCAL) as client:
         yield client
     assert no_stream_threads_within(2), "a stream worker outlived the app"

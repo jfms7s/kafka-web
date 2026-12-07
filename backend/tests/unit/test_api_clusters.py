@@ -575,6 +575,7 @@ def test_default_app_uses_config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("KAFKA_WEB_CONFIG_DIR", str(root))
     app = create_app()
     assert isinstance(app, FastAPI)
+    assert app.state.stream_poll_interval == 0.5
     with TestClient(app, base_url=LOCAL) as client:
         [cluster] = client.get("/api/clusters").json()
     assert cluster["name"] == "local"

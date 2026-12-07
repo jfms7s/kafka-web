@@ -24,6 +24,7 @@ from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
 from kafka_web.errors import AppError
 from kafka_web.kafka.registry import ConnectionRegistry
+from kafka_web.services.stream import POLL_INTERVAL_S
 
 logger = logging.getLogger(__name__)
 
@@ -97,8 +98,10 @@ def create_app(
     registry: ConnectionRegistry | None = None,
     static_dir: Path | None = None,
     consumer_factory: Callable[[dict[str, Any]], Consumer] = Consumer,
+    stream_poll_interval: float = POLL_INTERVAL_S,
 ) -> FastAPI:
-    """`consumer_factory` builds the live-stream consumers (tests inject a fake)."""
+    """`consumer_factory` builds the live-stream consumers (tests inject a fake);
+    `stream_poll_interval` is their poll timeout (tests shorten it so a stop is quick)."""
     store = store if store is not None else ClusterStore(config_dir(), SecretStore())
     registry = registry if registry is not None else ConnectionRegistry(store)
 
@@ -111,6 +114,7 @@ def create_app(
     app.state.store = store
     app.state.registry = registry
     app.state.consumer_factory = consumer_factory
+    app.state.stream_poll_interval = stream_poll_interval
 
     # Outermost first: a foreign Host is refused before the Origin check or any route runs.
     # NoFramingMiddleware is added last, so it is outermost: their 400 and 403 forbid framing too.
