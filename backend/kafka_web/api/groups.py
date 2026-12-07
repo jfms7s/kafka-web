@@ -6,7 +6,13 @@ from typing import Annotated, Literal, Self
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from kafka_web.api.deps import RegistryDep, open_connection, require_confirm, writable_cluster
+from kafka_web.api.deps import (
+    AdminDep,
+    RegistryDep,
+    open_connection,
+    require_confirm,
+    writable_cluster,
+)
 from kafka_web.config.models import ClusterConfig
 from kafka_web.errors import ValidationFailed
 from kafka_web.services import groups as group_service
@@ -145,21 +151,23 @@ class ResetPreviewView(BaseModel):
 
 @router.get("/clusters/{name}/groups")
 def list_groups(
-    name: str, registry: RegistryDep, filter: Annotated[str | None, Query()] = None
+    name: str, admin: AdminDep, filter: Annotated[str | None, Query()] = None
 ) -> GroupListView:
-    admin = open_connection(registry, name).admin
     return GroupListView.model_validate(
         {"groups": [asdict(g) for g in group_service.list_groups(admin, filter)]}
     )
 
 
 @router.get("/clusters/{name}/groups/{group}")
-def describe_group(name: str, group: str, registry: RegistryDep) -> GroupDetailView:
-    admin = open_connection(registry, name).admin
+def describe_group(name: str, group: str, admin: AdminDep) -> GroupDetailView:
     detail = asdict(group_service.describe_group(admin, group))
     for member in detail["members"]:  # (topic, partition) pairs → objects, friendlier for clients
         member["assignments"] = [{"topic": t, "partition": p} for t, p in member["assignments"]]
     return GroupDetailView.model_validate(detail)
+
+
+# The write routes below connect in their body, after the request body and the confirmation are
+# checked: an `AdminDep` would connect before them (see `kafka_web.api.deps`).
 
 
 @router.post("/clusters/{name}/groups", status_code=201)
