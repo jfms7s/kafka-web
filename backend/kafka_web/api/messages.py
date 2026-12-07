@@ -30,10 +30,13 @@ class MessageListView(BaseModel):
 def snapshot_messages(
     name: str, topic: str, params: Annotated[SnapshotParams, Query()], registry: RegistryDep
 ) -> MessageListView:
-    # A per-request consumer from the saved config: the shared admin/producer are not involved.
-    # Resolved here, after `params` is validated: as a dependency its 404/409 would beat the 422.
-    client_config = registry.client_config(name)
-    return MessageListView(messages=consume_snapshot(client_config, topic, params))
+    # A per-request consumer built from the open connection's config; the connection's admin
+    # answers the watermark lookup. Resolved here, after `params` is validated: as a dependency
+    # its 404/409/502 would beat the 422. Connects the cluster if needed, like the topic routes.
+    connection = open_connection(registry, name)
+    return MessageListView(
+        messages=consume_snapshot(connection.client_config, connection.admin, topic, params)
+    )
 
 
 # --- publishing ------------------------------------------------------------------------------

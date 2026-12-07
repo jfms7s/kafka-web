@@ -22,6 +22,7 @@ from confluent_kafka import (
     Message,
     TopicPartition,
 )
+from confluent_kafka.admin import AdminClient
 from pydantic import BaseModel, Field
 
 from kafka_web.errors import AppError
@@ -159,6 +160,7 @@ class StreamWorker(threading.Thread):
     def __init__(
         self,
         client_config: dict[str, str],
+        admin: AdminClient,
         topic: str,
         params: StreamParams,
         queue: BoundedDropQueue[Message],
@@ -168,6 +170,7 @@ class StreamWorker(threading.Thread):
     ):
         super().__init__(name=f"kafka-web-stream-{topic}", daemon=True)
         self._client_config = client_config
+        self._admin = admin
         self._topic = topic
         self._params = params
         self.queue = queue
@@ -218,7 +221,7 @@ class StreamWorker(threading.Thread):
             starts = dict.fromkeys(partitions, OFFSET_END)
         else:
             marks = self._retrying(
-                lambda b: fetch_watermarks(consumer, topic, partitions, b), budget
+                lambda b: fetch_watermarks(self._admin, topic, partitions, b), budget
             )
             lookup = None
             if params.start == "timestamp":

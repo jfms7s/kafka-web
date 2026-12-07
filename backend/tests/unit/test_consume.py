@@ -5,7 +5,7 @@ from confluent_kafka import KafkaError, KafkaException
 
 from kafka_web.errors import BrokerError, KafkaTimeout, NotFound, ValidationFailed
 from kafka_web.services.consume import SnapshotParams, consume_snapshot
-from tests.fakes import FakeClock, FakeConsumer, FakeMessage, eof
+from tests.fakes import FakeClock, FakeConsumer, FakeMessage, FakeOffsetsAdmin, eof
 
 CONF = {"bootstrap.servers": "b1:9092", "sasl.password": "s3cret"}
 
@@ -13,10 +13,16 @@ CONF = {"bootstrap.servers": "b1:9092", "sasl.password": "s3cret"}
 class Harness:
     """Runs `consume_snapshot` against one FakeConsumer on a fake clock."""
 
-    def __init__(self, **consumer_kwargs: Any) -> None:
+    def __init__(self, *, watermark_error: Exception | None = None, **consumer_kwargs: Any) -> None:
         self.clock = FakeClock()
         self.consumers: list[FakeConsumer] = []
         self._kwargs = consumer_kwargs
+        self.admin = FakeOffsetsAdmin(
+            consumer_kwargs.get("marks"),
+            clock=self.clock,
+            call_cost=consumer_kwargs.get("call_cost", 0.0),
+            error=watermark_error,
+        )
 
     def factory(self, conf: dict[str, Any]) -> FakeConsumer:
         consumer = FakeConsumer(conf, clock=self.clock, **self._kwargs)
@@ -26,6 +32,7 @@ class Harness:
     def run(self, **params: Any):
         return consume_snapshot(
             CONF,
+            self.admin,
             "orders",
             SnapshotParams(**params),
             consumer_factory=self.factory,
@@ -197,7 +204,24 @@ def test_every_blocking_call_has_an_explicit_timeout() -> None:
     h.run(start="earliest")
 
     assert h.consumer.metadata_timeouts == [10]
-    assert h.consumer.watermark_timeouts == [10, 10]
+    assert h.admin.requests == [
+        (10, "EarliestSpec", [0, 1]),
+        (10, "LatestSpec", [0, 1]),
+    ]  # one batched request each, not one call per partition
+
+
+def test_twelve_partitions_cost_two_batched_offset_requests_not_twelve_lookups() -> None:
+    marks = {p: (0, 3) for p in range(12)}
+    h = Harness(marks=marks, script=[msg for p in marks for msg in msgs(p, 0, 3)])
+
+    result = h.run(start="earliest", count=100)
+
+    assert len(result) == 36
+    # FakeConsumer.get_watermark_offsets raises: the consumer is never asked per partition.
+    assert h.admin.requests == [
+        (10, "EarliestSpec", list(range(12))),
+        (10, "LatestSpec", list(range(12))),
+    ]
 
 
 def test_unknown_topic_is_404() -> None:
@@ -308,7 +332,7 @@ def test_offset_mode_assigns_the_clamped_offset_of_one_partition() -> None:
 
     assert h.consumer.assigned == [(1, 12)]
     assert [m.offset for m in result] == [12, 13, 14]
-    assert h.consumer.watermark_timeouts == [10]  # only the chosen partition is queried
+    assert [partitions for _, _, partitions in h.admin.requests] == [[1], [1]]  # only that one
 
 
 def test_timestamp_mode_skips_partitions_without_a_message_at_or_after_it() -> None:
@@ -383,17 +407,18 @@ def test_setup_calls_share_one_ten_second_budget() -> None:
     c = h.consumer
     # Each call is capped by what is left of the 10 s setup budget, whatever `timeout` is.
     assert c.metadata_timeouts == [pytest.approx(10.0)]
-    assert c.watermark_timeouts == [pytest.approx(7.0), pytest.approx(4.0)]
-    assert c.times_timeouts == [pytest.approx(1.0)]
+    assert h.admin.timeouts == [pytest.approx(7.0), pytest.approx(7.0)]
+    assert c.times_timeouts == [pytest.approx(4.0)]
 
 
 def test_setup_exceeding_its_budget_is_a_504_not_an_unbounded_wait() -> None:
-    h = Harness(marks={0: (0, 5), 1: (0, 5)}, call_cost=6.0)
+    h = Harness(marks={0: (0, 5), 1: (0, 5)}, times={0: 1, 1: 1}, call_cost=6.0)
 
     with pytest.raises(KafkaTimeout):
-        h.run(start="earliest", timeout=60)
+        h.run(start="timestamp", timestamp=1234, timeout=60)
 
-    assert h.consumer.watermark_timeouts == [pytest.approx(4.0)]  # the second one never started
+    assert h.admin.timeouts == [pytest.approx(4.0), pytest.approx(4.0)]
+    assert h.consumer.times_timeouts == []  # the third setup call never started
     assert h.consumer.poll_timeouts == []
     assert h.consumer.closed
 
@@ -421,7 +446,7 @@ def test_worst_case_wall_time_is_setup_budget_plus_timeout() -> None:
 
     h.run(start="earliest", timeout=3)
 
-    assert h.clock.now - 1000 == pytest.approx(2 * 4.99 + 3)
+    assert h.clock.now - 1000 == pytest.approx(2 * 4.99 + 3)  # metadata + watermarks, then collect
     assert h.clock.now - 1000 <= 10 + 3
 
 
@@ -431,13 +456,14 @@ def test_a_call_never_waits_longer_than_its_own_cap_even_with_a_big_budget() -> 
     h.run(start="earliest", timeout=60)
 
     assert h.consumer.metadata_timeouts == [10]
-    assert h.consumer.watermark_timeouts == [10]
+    assert h.admin.timeouts == [10, 10]
 
 
 def test_snapshot_consumer_never_auto_creates_topics_whatever_the_client_config() -> None:
     h = Harness(marks={0: (0, 0)})
     consume_snapshot(
         {**CONF, "allow.auto.create.topics": "true"},
+        h.admin,
         "orders",
         SnapshotParams(start="earliest"),
         consumer_factory=h.factory,

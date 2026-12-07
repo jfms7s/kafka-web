@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from confluent_kafka import Consumer, KafkaError, TopicPartition
+from confluent_kafka.admin import AdminClient
 from pydantic import BaseModel, Field
 
 from kafka_web.kafka.client_config import consumer_config
@@ -91,6 +92,7 @@ def _poll_until_done(
 
 def consume_snapshot(
     client_config: dict[str, str],
+    admin: AdminClient,
     topic: str,
     params: SnapshotParams,
     consumer_factory: Callable[[dict[str, Any]], Consumer] = Consumer,
@@ -100,18 +102,22 @@ def consume_snapshot(
     conf = consumer_config(client_config, partition_eof=True)
     consumer = mapped_kafka_call(lambda: consumer_factory(conf))
     try:
-        return _snapshot(consumer, topic, params, clock)
+        return _snapshot(consumer, admin, topic, params, clock)
     finally:
         with contextlib.suppress(Exception):  # a failing close must not mask the real outcome
             consumer.close()
 
 
 def _snapshot(
-    consumer: Consumer, topic: str, params: SnapshotParams, clock: Callable[[], float]
+    consumer: Consumer,
+    admin: AdminClient,
+    topic: str,
+    params: SnapshotParams,
+    clock: Callable[[], float],
 ) -> list[MessageView]:
     setup = Budget(SETUP_BUDGET_S, clock)
     partitions = partition_ids(consumer, topic, params.partition, setup)
-    watermarks = fetch_watermarks(consumer, topic, partitions, setup)
+    watermarks = fetch_watermarks(admin, topic, partitions, setup)
     lookup = None
     if params.start == "timestamp":
         assert params.timestamp is not None  # validate_start

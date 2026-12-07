@@ -196,13 +196,15 @@ async def stream(
     registry = get_registry(ws)
     try:
         params = _parse(start, offset, timestamp, partition)
-        await asyncio.to_thread(registry.get, name)  # connects if needed: 404/409/502/504
-        client_config = await asyncio.to_thread(registry.client_config, name)
+        # Connects if needed: 404/409/502/504. The open connection holds the client config and
+        # the admin the worker's watermark lookup uses; no second read of the config store.
+        connection = await asyncio.to_thread(registry.get, name)
     except AppError as exc:
         await _finish(ws, _error_end(exc, _CLOSE_POLICY if exc.status < 500 else _CLOSE_ERROR))
         return
     worker = StreamWorker(
-        client_config,
+        connection.client_config,
+        connection.admin,
         topic,
         params,
         BoundedDropQueue(),

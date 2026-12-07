@@ -45,6 +45,7 @@ def client(
     store = ClusterStore(tmp_path / "cfg", SecretStore(memory_keyring))
     store.create(ClusterInput.model_validate(DEV))
     fakes = Fakes()
+    fakes.marks = consumers.marks or fakes.marks
     registry = ConnectionRegistry(store, admin_factory=fakes.admin, producer_factory=fakes.producer)
     app = create_app(
         store=store, registry=registry, consumer_factory=consumers, stream_poll_interval=POLL_S
@@ -156,6 +157,28 @@ def test_query_parameters_reach_the_consumer(client: TestClient, consumers: Live
 
     assert consumer.assigned == [(1, 3)]
     assert consumer.conf["group.id"].startswith("kafka-web-")
+
+
+def test_stream_reuses_the_open_connections_config_and_admin(
+    client: TestClient, consumers: LiveConsumers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection = client.app.state.registry.get("dev")  # connects: the only config store read
+    store = client.app.state.store
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("the config store or keyring was read for a connected cluster")
+
+    for method in ("get", "list", "usability", "sasl_password", "truststore_path"):
+        monkeypatch.setattr(store, method, forbidden)
+
+    with client.websocket_connect(f"{URL}?start=offset&offset=3&partition=1") as ws:
+        consumer = streaming(consumers)
+        ws.send_text("stop")
+        close_code(ws)
+
+    assert consumer.assigned == [(1, 3)]  # clamped with watermarks from the connection's admin
+    assert consumer.conf["bootstrap.servers"] == connection.client_config["bootstrap.servers"]
+    assert connection.admin.conf["bootstrap.servers"] == "b1:9092"
 
 
 # --- stop conditions --------------------------------------------------------------------------

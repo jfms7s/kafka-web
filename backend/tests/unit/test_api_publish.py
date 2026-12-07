@@ -128,12 +128,12 @@ def test_single_publish_unknown_topic_is_404_and_nothing_is_produced(harness: Ha
     assert harness.produced == []
 
 
-def test_topic_existence_is_checked_in_the_full_listing_not_by_name(harness: Harness) -> None:
-    # Asking a broker about one topic name can auto-create it; only an unfiltered listing is safe.
-    # FakeAdmin.list_topics takes no `topic` argument, so a by-name lookup would be a TypeError.
+def test_topic_existence_is_checked_by_name_not_in_the_full_listing(harness: Harness) -> None:
+    # The forced allow.auto.create.topics=false (not the request's shape) keeps this from creating.
     response = harness.client.post(SINGLE, json={"value": "x"})
 
     assert response.status_code == 200
+    assert harness.fakes.admins[0].list_topics_names[-1] == "orders"
     assert harness.fakes.admins[0].list_topics_timeouts[-1] == 10.0
 
 

@@ -67,8 +67,9 @@ def test_describe_topic_partitions_sorted_and_rf_from_first_partition() -> None:
         PartitionDetail(0, 1, [1, 2, 3], [1, 2, 3]),
         PartitionDetail(1, 2, [2, 3, 1], [2, 3]),
     ]
-    # The brokers must never be asked about one topic by name: that can auto-create it.
-    assert admin.list_topics_calls == [{"topic": None, "timeout": 10.0}]
+    # Looked up by name, not through the full listing (the forced allow.auto.create.topics=false
+    # keeps that from creating it).
+    assert admin.list_topics_calls == [{"topic": "orders", "timeout": 10.0}]
 
 
 def test_describe_topic_and_list_topics_share_one_replication_factor_helper(
@@ -226,11 +227,11 @@ def test_source_given_as_a_raw_int_is_named() -> None:
     assert view.source == "DYNAMIC_TOPIC_CONFIG"
 
 
-def test_describe_topic_of_a_missing_topic_is_not_found_without_asking_by_name() -> None:
+def test_describe_topic_of_a_missing_topic_is_not_found_from_a_lookup_by_name() -> None:
     admin = FakeTopicAdmin({"orders": orders_meta()})
 
     with pytest.raises(NotFound) as caught:
         describe_topic(admin, "ghost")
 
     assert caught.value.code == "topic_not_found"
-    assert all(call["topic"] is None for call in admin.list_topics_calls)
+    assert [call["topic"] for call in admin.list_topics_calls] == ["ghost"]

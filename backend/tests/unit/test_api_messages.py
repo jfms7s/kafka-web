@@ -23,8 +23,8 @@ LOCAL = "http://127.0.0.1:8000"
 def calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     recorded: list[dict[str, Any]] = []
 
-    def fake_consume(client_config: dict[str, str], topic: str, params: SnapshotParams):
-        recorded.append({"conf": client_config, "topic": topic, "params": params})
+    def fake_consume(client_config: dict[str, str], admin: Any, topic: str, params: SnapshotParams):
+        recorded.append({"conf": client_config, "admin": admin, "topic": topic, "params": params})
         return [to_message_view(FakeMessage(partition=1, offset=4, key=b"k", value=b'{"a": 1}'))]
 
     monkeypatch.setattr(messages_api, "consume_snapshot", fake_consume)
@@ -61,6 +61,27 @@ def test_defaults_and_cluster_config_reach_the_service(client: TestClient, calls
     assert call["topic"] == "orders"
     assert call["conf"]["bootstrap.servers"] == "b1:9092"
     assert call["params"] == SnapshotParams()
+
+
+def test_snapshot_reuses_the_open_connections_config_and_admin(
+    client: TestClient, calls: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = client.app.state.registry
+    connection = registry.get("dev")  # connects: the only time the config store may be read
+    store = client.app.state.store
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("the config store or keyring was read for a connected cluster")
+
+    for method in ("get", "list", "usability", "sasl_password", "truststore_path"):
+        monkeypatch.setattr(store, method, forbidden)
+
+    response = client.get("/api/clusters/dev/topics/orders/messages")
+
+    assert response.status_code == 200
+    [call] = calls
+    assert call["conf"] is connection.client_config
+    assert call["admin"] is connection.admin
 
 
 def test_query_parameters_are_parsed(client: TestClient, calls: list) -> None:

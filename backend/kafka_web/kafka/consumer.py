@@ -3,16 +3,18 @@
 Snapshot (`services/consume.py`) and live stream (`services/stream.py`) each own a short-lived
 consumer that uses `assign()` only: it never subscribes, never commits and never joins a group.
 This module holds what both need to set one up: the start-position rules, the setup deadline and
-the metadata, watermark and offsets-for-times calls.
+the metadata, watermark (through the admin client) and offsets-for-times calls.
 """
 
 from collections.abc import Callable
 from typing import Protocol
 
 from confluent_kafka import Consumer, TopicPartition
+from confluent_kafka.admin import AdminClient, OffsetSpec
 
-from kafka_web.errors import KafkaTimeout, NotFound, ValidationFailed
+from kafka_web.errors import AppError, KafkaTimeout, NotFound, ValidationFailed
 from kafka_web.kafka.errors import map_kafka_exception, mapped_kafka_call
+from kafka_web.kafka.list_offsets import request_offsets, resolve_offsets
 from kafka_web.kafka.timeouts import CONSUMER_CALL_S, CONSUMER_SETUP_BUDGET_S
 
 # Setup calls share SETUP_BUDGET_S; the collection window (`params.timeout`) starts afterwards, so
@@ -69,9 +71,9 @@ def partition_ids(consumer: Consumer, topic: str, wanted: int | None, budget: Bu
     """Sorted partition ids of `topic`, or just `wanted`; 404 `topic_not_found`, 422 on `partition`.
 
     Asks the brokers about the topic by name (as does the live stream's broker probe in
-    `services/stream.py`), an exception to the rule in `kafka/topic_lookup.py`. A full listing from
-    the consumer would fetch metadata for every topic on every snapshot and stream start. Asking
-    by name is safe only because `consumer_config` forces `allow.auto.create.topics=false`
+    `services/stream.py` and `kafka/topic_lookup.find_topic`). A full listing from the consumer
+    would fetch metadata for every topic on every snapshot and stream start. Asking by name is
+    safe only because `consumer_config` forces `allow.auto.create.topics=false`
     (`FORCED` in `kafka/client_config.py`), so the consumer can never create the topic it asks
     about; drop that key and this call must change too.
     """
@@ -90,16 +92,25 @@ def partition_ids(consumer: Consumer, topic: str, wanted: int | None, budget: Bu
 
 
 def fetch_watermarks(
-    consumer: Consumer, topic: str, partitions: list[int], budget: Budget
+    admin: AdminClient, topic: str, partitions: list[int], budget: Budget
 ) -> dict[int, tuple[int, int]]:
-    marks = {}
+    """`{partition: (low, high)}` from two batched `list_offsets` requests, sent together.
+
+    One round trip for all partitions, where the consumer's `get_watermark_offsets` costs one per
+    partition. `earliest` is the log start offset and `latest` the high watermark (the admin's
+    default isolation level is read_uncommitted), the same numbers that call returns.
+    """
+    wait = budget.call_timeout()
+    lows = request_offsets(admin, {(topic, p): OffsetSpec.earliest() for p in partitions}, wait)
+    highs = request_offsets(admin, {(topic, p): OffsetSpec.latest() for p in partitions}, wait)
+    low_of, high_of = resolve_offsets(lows, wait), resolve_offsets(highs, wait)
+    marks: dict[int, tuple[int, int]] = {}
     for p in partitions:
-        wait = budget.call_timeout()
-        marks[p] = mapped_kafka_call(
-            lambda p=p, wait=wait: consumer.get_watermark_offsets(
-                TopicPartition(topic, p), timeout=wait
-            )
-        )
+        low, high = low_of[(topic, p)], high_of[(topic, p)]
+        for answer in (low, high):
+            if isinstance(answer, AppError):
+                raise answer
+        marks[p] = (low, high)
     return marks
 
 
