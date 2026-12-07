@@ -609,3 +609,194 @@ def test_invalid_update_keeps_connection_and_streams(
     assert registry.get("dev") is conn
     assert not stop.is_set()
     assert not conn.closed
+
+
+# --- cluster lifecycle: secrets kept / replaced / deleted, connections closed around edits ------
+
+
+def pem_path(tmp_path: Path, name: str) -> Path:
+    return tmp_path / "cfg" / "truststores" / f"{name}.pem"
+
+
+def record_calls(
+    monkeypatch: pytest.MonkeyPatch, store: ClusterStore, registry: ConnectionRegistry
+) -> list[tuple[str, str]]:
+    """Log, in order, each disconnect and each store write the cluster routes make."""
+    calls: list[tuple[str, str]] = []
+    for obj, method in ((registry, "disconnect"), (store, "update"), (store, "delete")):
+        original = getattr(obj, method)
+
+        def recorded(name, *args, _original=original, _method=method, **kwargs):
+            calls.append((_method, name))
+            return _original(name, *args, **kwargs)
+
+        monkeypatch.setattr(obj, method, recorded)
+    return calls
+
+
+def test_create_stores_the_password_in_the_keyring_and_the_truststore_as_pem(
+    client: TestClient,
+    registry: ConnectionRegistry,
+    memory_keyring: MemoryKeyring,
+    jks_b64,
+    tmp_path,
+):
+    response = client.post("/api/clusters", json=sasl_ssl_body(jks_b64))
+
+    assert response.status_code == 201
+    assert response.json()["connected"] is False
+    assert list(memory_keyring.data.values()) == [SASL_SECRET]
+    assert "BEGIN CERTIFICATE" in pem_path(tmp_path, "stg-eu").read_text()
+    assert not registry.is_connected("stg-eu")
+
+
+def test_duplicate_create_keeps_the_first_clusters_secrets(
+    client: TestClient, memory_keyring: MemoryKeyring, jks_b64: str, certs, tmp_path: Path
+):
+    client.post("/api/clusters", json=sasl_ssl_body(jks_b64))
+    keyring_before = dict(memory_keyring.data)
+    pem_before = pem_path(tmp_path, "stg-eu").read_text()
+    other_jks = base64.b64encode(make_jks([certs.leaf_cert], TRUSTSTORE_PASSWORD)).decode()
+
+    response = client.post(
+        "/api/clusters",
+        json=sasl_ssl_body(other_jks, sasl_password="other-pw", truststore_base64=other_jks),
+    )
+
+    assert_error(response, 409, "cluster_exists")
+    assert memory_keyring.data == keyring_before
+    assert pem_path(tmp_path, "stg-eu").read_text() == pem_before
+
+
+def test_update_with_new_secrets_replaces_them(
+    client: TestClient, memory_keyring: MemoryKeyring, jks_b64: str, certs, tmp_path: Path
+):
+    client.post("/api/clusters", json=sasl_ssl_body(jks_b64))
+    pem_before = pem_path(tmp_path, "stg-eu").read_text()
+    leaf_jks = base64.b64encode(make_jks([certs.leaf_cert], TRUSTSTORE_PASSWORD)).decode()
+
+    response = client.put(
+        "/api/clusters/stg-eu", json=sasl_ssl_body(leaf_jks, sasl_password="new-pw")
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["truststore"][0]["subject"] == "CN=localhost"
+    assert list(memory_keyring.data.values()) == ["new-pw"]
+    assert pem_path(tmp_path, "stg-eu").read_text() != pem_before
+
+
+def test_update_to_plaintext_deletes_the_password_and_the_truststore(
+    client: TestClient, memory_keyring: MemoryKeyring, jks_b64: str, tmp_path: Path
+):
+    client.post("/api/clusters", json=sasl_ssl_body(jks_b64))
+
+    response = client.put("/api/clusters/stg-eu", json=plaintext_body("stg-eu"))
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["has_sasl_password"], body["truststore"]) == (False, None)
+    assert memory_keyring.data == {}
+    assert not pem_path(tmp_path, "stg-eu").exists()
+
+
+def test_delete_removes_only_that_clusters_password_and_truststore(
+    client: TestClient, memory_keyring: MemoryKeyring, jks_b64: str, tmp_path: Path
+):
+    client.post("/api/clusters", json=sasl_ssl_body(jks_b64))
+    client.post("/api/clusters", json=sasl_ssl_body(jks_b64, name="stg-us", sasl_password="us-pw"))
+
+    assert client.delete("/api/clusters/stg-eu").status_code == 204
+
+    assert list(memory_keyring.data.values()) == ["us-pw"]
+    assert not pem_path(tmp_path, "stg-eu").exists()
+    assert pem_path(tmp_path, "stg-us").exists()
+
+
+def test_update_closes_the_connection_before_and_after_writing(
+    client: TestClient, store: ClusterStore, registry: ConnectionRegistry, monkeypatch
+):
+    client.post("/api/clusters", json=plaintext_body())
+    calls = record_calls(monkeypatch, store, registry)
+
+    response = client.put("/api/clusters/dev", json=plaintext_body(bootstrap_servers="b2:9092"))
+
+    assert response.status_code == 200
+    assert calls == [("disconnect", "dev"), ("update", "dev"), ("disconnect", "dev")]
+
+
+def test_delete_closes_the_connection_before_and_after_writing(
+    client: TestClient, store: ClusterStore, registry: ConnectionRegistry, monkeypatch
+):
+    client.post("/api/clusters", json=plaintext_body())
+    calls = record_calls(monkeypatch, store, registry)
+
+    assert client.delete("/api/clusters/dev").status_code == 204
+    assert calls == [("disconnect", "dev"), ("delete", "dev"), ("disconnect", "dev")]
+
+
+def test_refused_edits_and_deletes_of_unknown_clusters(
+    client: TestClient, store: ClusterStore, registry: ConnectionRegistry, monkeypatch
+):
+    client.post("/api/clusters", json=plaintext_body())
+    calls = record_calls(monkeypatch, store, registry)
+
+    assert_error(client.put("/api/clusters/dev", json=plaintext_body("x")), 422, "name_immutable")
+    assert_error(
+        client.put("/api/clusters/nope", json=plaintext_body("nope")), 404, "cluster_not_found"
+    )
+    assert calls == []  # validated before any connection is closed
+    assert_error(client.delete("/api/clusters/nope"), 404, "cluster_not_found")
+    assert calls == [("disconnect", "nope"), ("delete", "nope")]
+
+
+@pytest.mark.parametrize("reachable", [True, False])
+def test_test_connection_saves_nothing_and_removes_its_temp_pem(
+    client: TestClient,
+    fakes: Fakes,
+    memory_keyring: MemoryKeyring,
+    jks_b64: str,
+    tmp_path: Path,
+    reachable: bool,
+):
+    seen: list[Path] = []
+
+    def check(admin):
+        seen.append(Path(admin.conf["ssl.ca.location"]))
+        assert seen[0].exists()
+        if not reachable:
+            raise KafkaException(KafkaError(KafkaError._TRANSPORT, "down"))
+        return object()
+
+    fakes.on_list_topics = check
+    response = client.post("/api/clusters/test", json=sasl_ssl_body(jks_b64))
+
+    assert response.status_code == (200 if reachable else 502)
+    assert not seen[0].exists()
+    assert not seen[0].is_relative_to(tmp_path / "cfg")
+    assert memory_keyring.data == {}
+    assert not (tmp_path / "cfg").exists()
+    assert fakes.producers == []
+
+
+def test_test_connection_with_existing_uses_the_stored_truststore_and_keeps_the_connection(
+    client: TestClient,
+    registry: ConnectionRegistry,
+    fakes: Fakes,
+    memory_keyring: MemoryKeyring,
+    jks_b64: str,
+    tmp_path: Path,
+):
+    client.post("/api/clusters", json=sasl_ssl_body(jks_b64))
+    conn = registry.get("stg-eu")
+    keyring_before = dict(memory_keyring.data)
+    edited = sasl_ssl_body(jks_b64, sasl_password="", truststore_base64="")
+
+    response = client.post("/api/clusters/test", params={"existing": "stg-eu"}, json=edited)
+
+    assert response.status_code == 200, response.text
+    probe = fakes.admins[-1]
+    assert probe.conf["ssl.ca.location"] == str(pem_path(tmp_path, "stg-eu"))
+    assert pem_path(tmp_path, "stg-eu").exists()
+    assert memory_keyring.data == keyring_before
+    assert registry.get("stg-eu") is conn
+    assert not conn.closed

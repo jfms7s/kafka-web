@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Response, status
 
-from kafka_web.api.deps import RegistryDep, StoreDep
+from kafka_web.api.deps import ClusterManagerDep, RegistryDep, StoreDep
 from kafka_web.api.schemas import (
     CertView,
     ClusterView,
@@ -50,16 +50,18 @@ def list_clusters(store: StoreDep, registry: RegistryDep) -> list[ClusterView]:
 
 
 @router.post("/clusters", status_code=status.HTTP_201_CREATED)
-def create_cluster(inp: ClusterInput, store: StoreDep, registry: RegistryDep) -> ClusterView:
-    return _view(store.create(inp), store, registry)
+def create_cluster(
+    inp: ClusterInput, clusters: ClusterManagerDep, store: StoreDep, registry: RegistryDep
+) -> ClusterView:
+    return _view(clusters.create(inp), store, registry)
 
 
 @router.post("/clusters/test")
 def test_connection(
-    inp: ClusterInput, store: StoreDep, registry: RegistryDep, existing: str | None = None
+    inp: ClusterInput, clusters: ClusterManagerDep, existing: str | None = None
 ) -> ConnectionTestResult:
     """Connectivity check from unsaved form values; `existing` supplies blank secrets (edit)."""
-    registry.test(inp, store.get(existing) if existing else None)
+    clusters.test(inp, existing)
     return ConnectionTestResult(ok=True)
 
 
@@ -70,20 +72,18 @@ def get_cluster(name: str, store: StoreDep, registry: RegistryDep) -> ClusterVie
 
 @router.put("/clusters/{name}")
 def update_cluster(
-    name: str, inp: ClusterInput, store: StoreDep, registry: RegistryDep
+    name: str,
+    inp: ClusterInput,
+    clusters: ClusterManagerDep,
+    store: StoreDep,
+    registry: RegistryDep,
 ) -> ClusterView:
-    store.materialize(inp, existing=store.get(name))  # reject invalid edits before disturbing
-    registry.disconnect(name)  # closes the connection and stops its live streams
-    cfg = store.update(name, inp)
-    registry.disconnect(name)  # a connect racing the update may have cached the old settings
-    return _view(cfg, store, registry)
+    return _view(clusters.update(name, inp), store, registry)
 
 
 @router.delete("/clusters/{name}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_cluster(name: str, store: StoreDep, registry: RegistryDep) -> Response:
-    registry.disconnect(name)
-    store.delete(name)
-    registry.disconnect(name)  # see update_cluster
+def delete_cluster(name: str, clusters: ClusterManagerDep) -> Response:
+    clusters.delete(name)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
