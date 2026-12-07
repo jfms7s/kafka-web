@@ -12,12 +12,13 @@ from typing import Protocol
 from confluent_kafka import Consumer, TopicPartition
 
 from kafka_web.errors import KafkaTimeout, NotFound, ValidationFailed
-from kafka_web.kafka.errors import call_with_timeout, map_kafka_exception
+from kafka_web.kafka.errors import map_kafka_exception, mapped_kafka_call
+from kafka_web.kafka.timeouts import CONSUMER_CALL_S, CONSUMER_SETUP_BUDGET_S
 
-CALL_TIMEOUT_S = 10.0  # one metadata, watermark or offsets-for-times call
-# All setup calls together (metadata + watermarks + offsets-for-times) share this budget; the
-# collection window (`params.timeout`) starts afterwards, so worst case is about 10 s + timeout.
-SETUP_BUDGET_S = 10.0
+# Setup calls share SETUP_BUDGET_S; the collection window (`params.timeout`) starts afterwards, so
+# worst case is about SETUP_BUDGET_S + timeout.
+CALL_TIMEOUT_S = CONSUMER_CALL_S
+SETUP_BUDGET_S = CONSUMER_SETUP_BUDGET_S
 
 
 class StartParams(Protocol):
@@ -73,7 +74,7 @@ def partition_ids(consumer: Consumer, topic: str, wanted: int | None, budget: Bu
     about; drop that key and this call must change too.
     """
     wait = budget.call_timeout()
-    metadata = call_with_timeout(lambda: consumer.list_topics(topic, timeout=wait))
+    metadata = mapped_kafka_call(lambda: consumer.list_topics(topic, timeout=wait))
     found = metadata.topics.get(topic)
     if found is not None and found.error is not None:
         raise map_kafka_exception(found.error)
@@ -92,7 +93,7 @@ def fetch_watermarks(
     marks = {}
     for p in partitions:
         wait = budget.call_timeout()
-        marks[p] = call_with_timeout(
+        marks[p] = mapped_kafka_call(
             lambda p=p, wait=wait: consumer.get_watermark_offsets(
                 TopicPartition(topic, p), timeout=wait
             )
@@ -110,7 +111,7 @@ def lookup_timestamp_offsets(
     """
     asked = [TopicPartition(topic, p, timestamp) for p in partitions]
     wait = budget.call_timeout()
-    answered = call_with_timeout(lambda: consumer.offsets_for_times(asked, timeout=wait))
+    answered = mapped_kafka_call(lambda: consumer.offsets_for_times(asked, timeout=wait))
     for tp in answered:
         if tp.error is not None:
             raise map_kafka_exception(tp.error)

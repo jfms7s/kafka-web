@@ -10,14 +10,12 @@ from kafka_web.api.schemas import (
     ConnectionView,
     StatusView,
 )
-from kafka_web.config.models import ClusterBase, ClusterConfig, ClusterInput
+from kafka_web.config.models import BASE_FIELDS, ClusterConfig, ClusterInput
 from kafka_web.config.store import ClusterStore
 from kafka_web.errors import KeyringUnavailable
 from kafka_web.kafka.registry import ConnectionRegistry
 
 router = APIRouter()
-
-_BASE_FIELDS = set(ClusterBase.model_fields)
 
 
 def _has_sasl_password(store: ClusterStore, cfg: ClusterConfig) -> bool:
@@ -33,7 +31,7 @@ def _view(cfg: ClusterConfig, store: ClusterStore, registry: ConnectionRegistry)
     usability = store.usability(cfg)
     certs = store.truststore_summary(cfg) if cfg.uses_tls else None
     return ClusterView(
-        **cfg.model_dump(include=_BASE_FIELDS),
+        **cfg.model_dump(include=BASE_FIELDS),
         has_sasl_password=_has_sasl_password(store, cfg),
         truststore=[CertView(subject=c.subject, not_after=c.not_after) for c in certs]
         if certs
@@ -89,7 +87,7 @@ def delete_cluster(name: str, clusters: ClusterManagerDep) -> Response:
 
 @router.post("/clusters/{name}/connect")
 def connect_cluster(name: str, store: StoreDep, registry: RegistryDep) -> ClusterView:
-    registry.connect(name)
+    registry.get(name)
     return _view(store.get(name), store, registry)
 
 

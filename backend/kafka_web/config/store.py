@@ -19,7 +19,7 @@ from typing import Any
 
 import yaml
 
-from kafka_web.config.models import ClusterBase, ClusterConfig, ClusterInput
+from kafka_web.config.models import BASE_FIELDS, ClusterConfig, ClusterInput
 from kafka_web.config.secrets import SecretStore
 from kafka_web.config.truststore import CertSummary, summarize_pem, truststore_b64_to_pem
 from kafka_web.errors import (
@@ -32,7 +32,6 @@ from kafka_web.errors import (
 
 _YAML_NAME = "clusters.yaml"
 _TRUSTSTORE_DIR = "truststores"
-_BASE_FIELDS = set(ClusterBase.model_fields)
 
 
 @dataclass(frozen=True)
@@ -196,7 +195,7 @@ class ClusterStore:
                 code="name_immutable",
                 field="name",
             )
-        fields = inp.model_dump(include=_BASE_FIELDS)
+        fields = inp.model_dump(include=BASE_FIELDS)
 
         pem: str | None = None
         truststore: str | None = None

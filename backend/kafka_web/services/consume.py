@@ -23,7 +23,7 @@ from kafka_web.kafka.consumer import (
     partition_ids,
     validate_start,
 )
-from kafka_web.kafka.errors import call_with_timeout, map_kafka_exception
+from kafka_web.kafka.errors import map_kafka_exception, mapped_kafka_call
 from kafka_web.services.decode import MessageView, to_message_view
 from kafka_web.services.offsets import (
     INT32_MAX,
@@ -67,7 +67,7 @@ def _poll_until_done(
         if remaining <= 0:
             break
         wait = min(POLL_SLICE_S, remaining)
-        msg = call_with_timeout(lambda wait=wait: consumer.poll(wait))
+        msg = mapped_kafka_call(lambda wait=wait: consumer.poll(wait))
         if msg is None:
             continue
         partition = msg.partition()
@@ -98,7 +98,7 @@ def consume_snapshot(
 ) -> list[MessageView]:
     validate_start(params)
     conf = consumer_config(client_config, partition_eof=True)
-    consumer = call_with_timeout(lambda: consumer_factory(conf))
+    consumer = mapped_kafka_call(lambda: consumer_factory(conf))
     try:
         return _snapshot(consumer, topic, params, clock)
     finally:
@@ -127,7 +127,7 @@ def _snapshot(
         return []
 
     ends = {p: end for p, end in end_offsets(watermarks).items() if p in plan}
-    call_with_timeout(
+    mapped_kafka_call(
         lambda: consumer.assign([TopicPartition(topic, p, start) for p, start in plan.items()])
     )
     # `latest` reads every planned range completely (about `count` messages in all) and trims

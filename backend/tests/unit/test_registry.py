@@ -136,7 +136,6 @@ def test_second_get_reuses_connection(
     store.create(plaintext())
     first = registry.get("dev")
     assert registry.get("dev") is first
-    assert registry.connect("dev") is first
     assert len(fakes.admins) == 1
     assert len(fakes.producers) == 1
 

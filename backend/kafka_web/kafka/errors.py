@@ -84,10 +84,11 @@ def map_kafka_exception(exc: BaseException | KafkaError) -> AppError:
     return BrokerError(redact(str(exc)) or f"Kafka client error ({type(exc).__name__})")
 
 
-def call_with_timeout[T](fn: Callable[[], T]) -> T:
-    """Run a (bounded) Kafka call, re-raising any failure as a mapped `AppError`.
+def mapped_kafka_call[T](fn: Callable[[], T]) -> T:
+    """Run a Kafka call, re-raising any failure as a mapped `AppError`.
 
-    The timeout itself is the caller's: pass `timeout=` to the client call or to `future.result`.
+    Applies no timeout itself: the caller bounds the call (`timeout=` on the client call or on
+    `future.result`); see `kafka/timeouts.py` for the values.
     """
     try:
         return fn()

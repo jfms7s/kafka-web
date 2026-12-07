@@ -2,15 +2,15 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from kafka_web.api.deps import RegistryDep, open_connection, require_confirm, writable_cluster
+from kafka_web.api.deps import RegistryDep, WritableClusterDep, open_connection, require_confirm
 from kafka_web.api.uploads import read_upload
-from kafka_web.config.models import ClusterConfig
 from kafka_web.errors import ValidationFailed
 from kafka_web.kafka.registry import ConnectionRegistry
+from kafka_web.kafka.timeouts import PUBLISH_FLUSH_S
 from kafka_web.services import publish as publishing
 from kafka_web.services.consume import SnapshotParams, consume_snapshot
 from kafka_web.services.decode import MessageView
@@ -19,9 +19,7 @@ from kafka_web.services.offsets import INT32_MAX
 router = APIRouter()
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # spec §5: bulk files are at most 10 MB
-FLUSH_TIMEOUT_S = publishing.DEFAULT_FLUSH_TIMEOUT_S  # spec §5: flush(timeout=30)
-
-WritableCluster = Annotated[ClusterConfig, Depends(writable_cluster)]
+FLUSH_TIMEOUT_S = PUBLISH_FLUSH_S  # kept as a module attribute: tests patch it
 
 
 class MessageListView(BaseModel):
@@ -76,7 +74,7 @@ def publish_message(
     topic: str,
     body: PublishRequest,
     registry: RegistryDep,
-    _cluster: WritableCluster,
+    _cluster: WritableClusterDep,
 ) -> PublishedView:
     headers = publishing.parse_headers(body.headers)  # before connecting: cheap 422s first
     connection = open_connection(registry, name)
@@ -147,7 +145,7 @@ async def publish_bulk(
     topic: str,
     request: Request,
     registry: RegistryDep,
-    _cluster: WritableCluster,
+    _cluster: WritableClusterDep,
 ) -> BatchResultView:
     def check_confirm_if_given(fields: dict[str, str]) -> None:
         if "confirm" in fields:  # sent ahead of the file: refuse before reading the file

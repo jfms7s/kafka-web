@@ -21,10 +21,9 @@ from confluent_kafka import (
 from confluent_kafka.admin import AdminClient, ConsumerGroupDescription, OffsetSpec
 
 from kafka_web.errors import AppError, BrokerError, Conflict, NotFound, ValidationFailed
-from kafka_web.kafka.errors import call_with_timeout, kafka_error_of, map_kafka_exception
+from kafka_web.kafka.errors import kafka_error_of, map_kafka_exception, mapped_kafka_call
+from kafka_web.kafka.timeouts import ADMIN_CALL_S
 from kafka_web.kafka.topic_lookup import topic_partition_ids
-
-DEFAULT_TIMEOUT_S = 10.0
 
 ResetStrategy = Literal["earliest", "latest", "timestamp", "to_offset", "shift_by"]
 StartPosition = Literal["earliest", "latest"]
@@ -164,9 +163,9 @@ def _require_empty(description: ConsumerGroupDescription, group_id: str) -> None
 
 
 def list_groups(
-    admin: AdminClient, filter: str | None = None, timeout: float = DEFAULT_TIMEOUT_S
+    admin: AdminClient, filter: str | None = None, timeout: float = ADMIN_CALL_S
 ) -> list[GroupSummary]:
-    result = call_with_timeout(
+    result = mapped_kafka_call(
         lambda: admin.list_consumer_groups(request_timeout=timeout).result(timeout=timeout)
     )
     if result.errors:  # a partial list would silently hide groups
@@ -211,11 +210,11 @@ def _list_offsets(
     if not specs:
         return {}
     request = {TopicPartition(t, p): spec for (t, p), spec in specs.items()}
-    futures = call_with_timeout(lambda: admin.list_offsets(request, request_timeout=timeout))
+    futures = mapped_kafka_call(lambda: admin.list_offsets(request, request_timeout=timeout))
     out: dict[tuple[str, int], int | AppError] = {}
     for tp, future in futures.items():
         try:
-            out[(tp.topic, tp.partition)] = call_with_timeout(
+            out[(tp.topic, tp.partition)] = mapped_kafka_call(
                 lambda future=future: future.result(timeout=timeout).offset
             )
         except AppError as exc:
@@ -243,7 +242,7 @@ def _offset_views(
 
 
 def describe_group(
-    admin: AdminClient, group_id: str, timeout: float = DEFAULT_TIMEOUT_S
+    admin: AdminClient, group_id: str, timeout: float = ADMIN_CALL_S
 ) -> GroupDetailView:
     description = _describe(admin, group_id, timeout)
     committed = _committed_offsets(admin, group_id, timeout)
@@ -266,10 +265,6 @@ def describe_group(
 
 
 # --- writes ------------------------------------------------------------------------------------
-
-
-def _topic_partitions(admin: AdminClient, topic: str, timeout: float) -> list[int]:
-    return topic_partition_ids(admin, topic, timeout)
 
 
 def _resolved(
@@ -326,10 +321,10 @@ def resolve_targets(
     topic: str,
     strategy: Literal["earliest", "latest", "timestamp"],
     timestamp: int | None,
-    timeout: float = DEFAULT_TIMEOUT_S,
+    timeout: float = ADMIN_CALL_S,
 ) -> list[TopicPartition]:
     """Every partition of `topic` with the offset `strategy` selects."""
-    partitions = _topic_partitions(admin, topic, timeout)
+    partitions = topic_partition_ids(admin, topic, timeout)
     offsets = _strategy_offsets(admin, topic, partitions, strategy, timestamp, timeout)
     return [TopicPartition(topic, p, offsets[p]) for p in partitions]
 
@@ -338,7 +333,7 @@ def _chosen_partitions(
     admin: AdminClient, topic: str, requested: Collection[int] | None, timeout: float
 ) -> list[int]:
     """`requested` (or every partition when None), sorted; ids the topic lacks are a 422."""
-    existing = _topic_partitions(admin, topic, timeout)
+    existing = topic_partition_ids(admin, topic, timeout)
     if requested is None:
         return sorted(existing)
     unknown = sorted(set(requested) - set(existing))
@@ -439,7 +434,7 @@ def preview_reset(
     topic: str,
     strategy: ResetStrategy,
     timestamp: int | None,
-    timeout: float = DEFAULT_TIMEOUT_S,
+    timeout: float = ADMIN_CALL_S,
     *,
     partitions: Collection[int] | None = None,
     offsets: Mapping[int, int] | None = None,
@@ -470,7 +465,7 @@ def reset_offsets(
     topic: str,
     strategy: ResetStrategy,
     timestamp: int | None,
-    timeout: float = DEFAULT_TIMEOUT_S,
+    timeout: float = ADMIN_CALL_S,
     *,
     partitions: Collection[int] | None = None,
     offsets: Mapping[int, int] | None = None,
@@ -515,7 +510,7 @@ def create_group(
     group_id: str,
     topic: str,
     start: StartPosition,
-    timeout: float = DEFAULT_TIMEOUT_S,
+    timeout: float = ADMIN_CALL_S,
 ) -> None:
     """Create a group by committing its initial offsets (there is no create-group request)."""
     if _exists(admin, group_id, timeout):
@@ -524,7 +519,7 @@ def create_group(
     _alter(admin, group_id, targets, timeout)
 
 
-def delete_group(admin: AdminClient, group_id: str, timeout: float = DEFAULT_TIMEOUT_S) -> None:
+def delete_group(admin: AdminClient, group_id: str, timeout: float = ADMIN_CALL_S) -> None:
     _require_empty(_describe(admin, group_id, timeout), group_id)
     _run_group_request(
         lambda left: admin.delete_consumer_groups([group_id], request_timeout=left)[

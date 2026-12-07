@@ -164,6 +164,9 @@ class ClusterBase(BaseModel):
         return self.security_protocol in ("SASL_PLAINTEXT", "SASL_SSL")
 
 
+BASE_FIELDS = frozenset(ClusterBase.model_fields)
+
+
 class ClusterConfig(ClusterBase):
     """What is persisted in clusters.yaml (never contains secrets)."""
 
