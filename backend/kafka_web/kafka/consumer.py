@@ -63,6 +63,15 @@ class Budget:
 
 
 def partition_ids(consumer: Consumer, topic: str, wanted: int | None, budget: Budget) -> list[int]:
+    """Sorted partition ids of `topic`, or just `wanted`; 404 `topic_not_found`, 422 on `partition`.
+
+    Asks the brokers about the topic by name (as does the live stream's broker probe in
+    `services/stream.py`), an exception to the rule in `kafka/topic_lookup.py`. A full listing from
+    the consumer would fetch metadata for every topic on every snapshot and stream start. Asking
+    by name is safe only because `consumer_config` forces `allow.auto.create.topics=false`
+    (`FORCED` in `kafka/client_config.py`), so the consumer can never create the topic it asks
+    about; drop that key and this call must change too.
+    """
     wait = budget.call_timeout()
     metadata = call_with_timeout(lambda: consumer.list_topics(topic, timeout=wait))
     found = metadata.topics.get(topic)

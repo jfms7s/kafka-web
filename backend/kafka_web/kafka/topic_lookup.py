@@ -15,7 +15,9 @@ def find_topic(admin: Any, topic: str, timeout: float = DEFAULT_TIMEOUT_S) -> To
 
     Looks the topic up in the full listing, never by asking the brokers about that one name: a
     broker with `auto.create.topics.enable` may create a topic that is merely asked about, and
-    viewing, publishing or resetting must never create one (a read-only cluster included).
+    viewing, publishing or resetting must never create one (a read-only cluster included). The
+    throwaway consumers' `kafka/consumer.partition_ids` is the documented exception: it asks by
+    name and relies on the forced `allow.auto.create.topics=false` (its docstring says why).
     """
     metadata = call_with_timeout(lambda: admin.list_topics(timeout=timeout))
     found = metadata.topics.get(topic)
