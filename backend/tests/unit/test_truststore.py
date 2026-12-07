@@ -293,6 +293,56 @@ def test_error_message_never_contains_password(certs):
         assert secret not in exc.value.message
 
 
+_LEAKY_SECRET = "s3cr3t-xyz"
+
+
+def _raise(exc: BaseException):
+    def raiser(*args, **kwargs):
+        raise exc
+
+    return raiser
+
+
+@pytest.mark.parametrize(
+    ("target", "attr", "exc", "data"),
+    [
+        (jks.KeyStore, "loads", ValueError(f"bad entry {_LEAKY_SECRET}"), b"\xfe\xed\xfe\xed"),
+        (
+            jks.KeyStore,
+            "loads",
+            jks.KeystoreSignatureException(f"hash mismatch for {_LEAKY_SECRET}"),
+            b"\xce\xce\xce\xce",
+        ),
+        (pkcs12, "load_pkcs12", ValueError(f"bad password {_LEAKY_SECRET}"), b"\x30\x03abc"),
+        (pkcs12, "load_pkcs12", ValueError(f"not pkcs12 {_LEAKY_SECRET}"), b"\x30\x03abc"),
+        (pkcs12, "load_pkcs12", UnsupportedAlgorithm(f"RC2 {_LEAKY_SECRET}"), b"\x30\x03abc"),
+        (
+            x509,
+            "load_pem_x509_certificates",
+            ValueError(f"bad PEM {_LEAKY_SECRET}"),
+            b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        ),
+    ],
+    ids=["jks-corrupt", "jceks-signature", "pkcs12-password", "der-fallback", "pkcs12-rc2", "pem"],
+)
+def test_library_exception_text_never_reaches_the_message(monkeypatch, target, attr, exc, data):
+    # The libraries' own messages could echo the password or store contents; every handler must
+    # replace them with a constant message (the original stays only as __cause__).
+    monkeypatch.setattr(target, attr, _raise(exc))
+    if target is pkcs12:  # the DER-certificate fallback must not echo its error either
+        monkeypatch.setattr(
+            x509, "load_der_x509_certificate", _raise(ValueError(f"bad DER {_LEAKY_SECRET}"))
+        )
+
+    with pytest.raises(TruststoreError) as raised:
+        truststore_to_pem(data, _LEAKY_SECRET)
+
+    cause = raised.value.__cause__
+    assert exc in (cause, cause.__context__)  # the patched library call was reached
+    assert _LEAKY_SECRET not in str(raised.value)
+    assert _LEAKY_SECRET not in raised.value.message
+
+
 def test_b64_non_ascii_is_invalid_base64():
     with pytest.raises(TruststoreError) as exc:
         truststore_b64_to_pem("é==", None)
