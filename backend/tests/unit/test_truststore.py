@@ -421,9 +421,23 @@ def test_every_single_byte_corruption_of_a_jks_is_a_truststore_error(certs):
                 pytest.fail(f"corruption at {pos} (password={password!r}) leaked {exc!r}")
 
 
+# Made with OpenSSL 3.5: `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes
+# -subj "/CN=RC2 Test CA" -days 36500 -out c.pem` then `openssl pkcs12 -export -legacy
+# -certpbe PBE-SHA1-RC2-40 -nokeys -in c.pem -passout pass:changeit`; cryptography can't write RC2.
+_RC2_PKCS12 = Path(__file__).resolve().parents[1] / "fixtures" / "truststore-rc2-40.p12"
+
+
+def test_pkcs12_with_legacy_rc2_encryption_converts():
+    # The cryptography wheels load OpenSSL's legacy provider, so an RC2-40 PKCS12 from an old
+    # Java keytool is readable as is.
+    out = truststore_to_pem(_RC2_PKCS12.read_bytes(), "changeit")
+
+    assert [s.subject for s in summarize_pem(out)] == ["CN=RC2 Test CA"]
+
+
 def test_pkcs12_with_unsupported_legacy_encryption(monkeypatch):
-    # Older Java keytool writes RC2-40 PKCS12; OpenSSL 3 rejects it unless the legacy provider is
-    # loaded. Simulated here because a real RC2 file cannot be produced with the installed tools.
+    # Guards the UnsupportedAlgorithm handler, simulated: no installed build raises it for the RC2
+    # fixture (with CRYPTOGRAPHY_OPENSSL_NO_LEGACY=1, cryptography 50 raises ValueError instead).
     def raise_unsupported(*args, **kwargs):
         raise UnsupportedAlgorithm("RC2 is disabled")
 
