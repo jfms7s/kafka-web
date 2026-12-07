@@ -74,3 +74,21 @@ def test_security_middleware_still_covers_static(client: TestClient) -> None:
     forbidden = client.post("/c/x", headers={"origin": "https://evil.example"})
     assert forbidden.status_code == 403
     assert forbidden.json()["code"] == "forbidden_origin"
+
+
+def assert_cannot_be_framed(response) -> None:
+    assert response.headers["x-frame-options"] == "DENY"
+    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+
+
+@pytest.mark.parametrize("path", ["/", "/c/x/topics", "/assets/a.js"])
+def test_app_shell_and_assets_forbid_framing(client: TestClient, path: str) -> None:
+    response = client.get(path)
+    assert response.status_code == 200
+    assert_cannot_be_framed(response)
+
+
+def test_unknown_api_path_404_forbids_framing(client: TestClient) -> None:
+    response = client.get("/api/nope")
+    assert response.status_code == 404
+    assert_cannot_be_framed(response)
