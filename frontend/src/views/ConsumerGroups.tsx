@@ -1,10 +1,11 @@
-import { useId, useState } from 'react'
+import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useParams } from 'react-router'
 import { useCluster } from '../api/hooks/clusters'
 import { groupsPath, useCreateGroup, useGroups } from '../api/hooks/groups'
 import type { CreateGroupRequest } from '../api/hooks/groups'
 import { useTopics } from '../api/hooks/topics'
+import { Field } from '../components/Field'
 import { GroupStateBadge } from '../components/GroupStateBadge'
 import { useToast } from '../components/Toasts'
 
@@ -107,7 +108,6 @@ function CreateGroupForm({ cluster, onDone }: { cluster: string; onDone: () => v
   const toast = useToast()
   const create = useCreateGroup(cluster)
   const { data: topics } = useTopics(cluster)
-  const ids = { group: useId(), topic: useId(), start: useId() }
   const [groupId, setGroupId] = useState('')
   const [topic, setTopic] = useState('')
   const [start, setStart] = useState<CreateGroupRequest['start']>('earliest')
@@ -142,50 +142,49 @@ function CreateGroupForm({ cluster, onDone }: { cluster: string; onDone: () => v
       <p className="text-sm text-slate-600">
         A new group is created by committing its starting offsets for every partition of a topic.
       </p>
-      <div className="flex flex-col gap-1 text-sm text-slate-600">
-        <label htmlFor={ids.group}>Group id</label>
-        <input
-          id={ids.group}
-          autoComplete="off"
-          value={groupId}
-          onChange={(e) => setGroupId(e.target.value)}
-          aria-invalid={errors.group_id ? true : undefined}
-          className={`${INPUT} font-mono`}
-        />
-        {errors.group_id && <p className="text-red-700">{errors.group_id}</p>}
-      </div>
-      <div className="flex flex-col gap-1 text-sm text-slate-600">
-        <label htmlFor={ids.topic}>Topic</label>
-        <select
-          id={ids.topic}
-          value={topic}
-          onChange={(e) => setTopic(e.target.value)}
-          aria-invalid={errors.topic ? true : undefined}
-          className={INPUT}
-        >
-          <option value="">Select a topic…</option>
-          {topics
-            ?.filter((t) => !t.internal)
-            .map((t) => (
-              <option key={t.name} value={t.name}>
-                {t.name}
-              </option>
-            ))}
-        </select>
-        {errors.topic && <p className="text-red-700">{errors.topic}</p>}
-      </div>
-      <div className="flex flex-col gap-1 text-sm text-slate-600">
-        <label htmlFor={ids.start}>Start</label>
-        <select
-          id={ids.start}
-          value={start}
-          onChange={(e) => setStart(e.target.value as CreateGroupRequest['start'])}
-          className={INPUT}
-        >
-          <option value="earliest">earliest</option>
-          <option value="latest">latest</option>
-        </select>
-      </div>
+      <Field label="Group id" error={errors.group_id}>
+        {(props) => (
+          <input
+            {...props}
+            autoComplete="off"
+            value={groupId}
+            onChange={(e) => setGroupId(e.target.value)}
+            className={`${INPUT} font-mono`}
+          />
+        )}
+      </Field>
+      <Field label="Topic" error={errors.topic}>
+        {(props) => (
+          <select
+            {...props}
+            value={topic}
+            onChange={(e) => setTopic(e.target.value)}
+            className={INPUT}
+          >
+            <option value="">Select a topic…</option>
+            {topics
+              ?.filter((t) => !t.internal)
+              .map((t) => (
+                <option key={t.name} value={t.name}>
+                  {t.name}
+                </option>
+              ))}
+          </select>
+        )}
+      </Field>
+      <Field label="Start">
+        {(props) => (
+          <select
+            {...props}
+            value={start}
+            onChange={(e) => setStart(e.target.value as CreateGroupRequest['start'])}
+            className={INPUT}
+          >
+            <option value="earliest">earliest</option>
+            <option value="latest">latest</option>
+          </select>
+        )}
+      </Field>
       <div className="flex gap-2">
         <button type="submit" disabled={create.isPending} className={BUTTON}>
           {create.isPending ? 'Creating…' : 'Create'}

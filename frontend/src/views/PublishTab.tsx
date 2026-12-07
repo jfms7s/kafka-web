@@ -1,10 +1,11 @@
-import { useEffect, useId, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import { useEffect, useState } from 'react'
+import type { FormEvent } from 'react'
 import { ApiError } from '../api/client'
 import { useCluster } from '../api/hooks/clusters'
 import { MAX_UPLOAD_BYTES, usePublishBulk, usePublishMessage } from '../api/hooks/publish'
 import type { BatchResult } from '../api/hooks/publish'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { Field } from '../components/Field'
 import { useToast } from '../components/Toasts'
 
 const INPUT = 'w-full rounded border border-slate-300 px-2 py-1.5 text-sm'
@@ -14,45 +15,6 @@ const MAX_FAILURES_SHOWN = 200
 const SNIFF_BYTES = 4096
 
 type FieldErrors = Partial<Record<string, string>>
-
-interface FieldProps {
-  label: string
-  hint?: string
-  error?: string
-  /** Receives the props that tie the control to its label, hint and error. */
-  children: (props: {
-    id: string
-    'aria-invalid'?: true
-    'aria-describedby'?: string
-  }) => ReactNode
-}
-
-function Field({ label, hint, error, children }: FieldProps) {
-  const id = useId()
-  const hintId = `${id}-hint`
-  const errorId = `${id}-error`
-  const describedBy = [hint ? hintId : null, error ? errorId : null].filter(Boolean).join(' ')
-  return (
-    <div className="flex flex-col gap-1 text-sm text-slate-600">
-      <label htmlFor={id}>{label}</label>
-      {children({
-        id,
-        'aria-invalid': error ? true : undefined,
-        'aria-describedby': describedBy || undefined,
-      })}
-      {hint && (
-        <p id={hintId} className="text-xs text-slate-500">
-          {hint}
-        </p>
-      )}
-      {error && (
-        <p id={errorId} className="text-sm text-red-700">
-          {error}
-        </p>
-      )}
-    </div>
-  )
-}
 
 /** Same rule as the server: a first non-blank character of `[` means JSON, anything else CSV. */
 const BOM = String.fromCharCode(0xfeff)

@@ -101,24 +101,30 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
     <div className="space-y-4">
       <form onSubmit={submit} className="flex flex-wrap items-end gap-4">
         <Field label="Count">
-          <input
-            type="number"
-            min={1}
-            max={10000}
-            value={form.count}
-            onChange={(e) => set('count', e.target.value)}
-            className={`${INPUT} w-24`}
-          />
+          {(props) => (
+            <input
+              {...props}
+              type="number"
+              min={1}
+              max={10000}
+              value={form.count}
+              onChange={(e) => set('count', e.target.value)}
+              className={`${INPUT} w-24`}
+            />
+          )}
         </Field>
         <Field label="Timeout (s)">
-          <input
-            type="number"
-            min={1}
-            max={60}
-            value={form.timeout}
-            onChange={(e) => set('timeout', e.target.value)}
-            className={`${INPUT} w-24`}
-          />
+          {(props) => (
+            <input
+              {...props}
+              type="number"
+              min={1}
+              max={60}
+              value={form.timeout}
+              onChange={(e) => set('timeout', e.target.value)}
+              className={`${INPUT} w-24`}
+            />
+          )}
         </Field>
         <StartPositionFields
           form={form}

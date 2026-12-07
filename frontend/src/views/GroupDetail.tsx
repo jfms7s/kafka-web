@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useCluster } from '../api/hooks/clusters'
@@ -17,6 +17,7 @@ import type {
   ResetTarget,
 } from '../api/hooks/groups'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { Field } from '../components/Field'
 import { GroupStateBadge } from '../components/GroupStateBadge'
 import { useToast } from '../components/Toasts'
 import { epochMs } from '../lib/startPosition'
@@ -277,7 +278,6 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
   const toast = useToast()
   const preview = usePreviewReset(cluster, group)
   const reset = useResetOffsets(cluster, group)
-  const ids = { topic: useId(), strategy: useId(), timestamp: useId(), shift: useId() }
 
   const topics = useMemo(
     () => [...new Set(detail.offsets.map((o) => o.topic))].sort(),
@@ -358,60 +358,64 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
     <>
       <form onSubmit={requestReset} className="space-y-3">
         <div className="flex flex-wrap items-end gap-4">
-          <div className="flex flex-col gap-1 text-sm text-slate-600">
-            <label htmlFor={ids.topic}>Topic</label>
-            <select
-              id={ids.topic}
-              value={topic}
-              onChange={(e) => setTopic(e.target.value)}
-              className={INPUT}
-            >
-              {topics.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex flex-col gap-1 text-sm text-slate-600">
-            <label htmlFor={ids.strategy}>Strategy</label>
-            <select
-              id={ids.strategy}
-              value={strategy}
-              onChange={(e) => setStrategy(e.target.value as ResetStrategy)}
-              className={INPUT}
-            >
-              {Object.entries(STRATEGY_LABELS).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </div>
-          {strategy === 'timestamp' && (
-            <div className="flex flex-col gap-1 text-sm text-slate-600">
-              <label htmlFor={ids.timestamp}>Timestamp</label>
-              <input
-                id={ids.timestamp}
-                type="datetime-local"
-                value={timestamp}
-                onChange={(e) => setTimestamp(e.target.value)}
+          <Field label="Topic">
+            {(props) => (
+              <select
+                {...props}
+                value={topic}
+                onChange={(e) => setTopic(e.target.value)}
                 className={INPUT}
-              />
-            </div>
+              >
+                {topics.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          <Field label="Strategy">
+            {(props) => (
+              <select
+                {...props}
+                value={strategy}
+                onChange={(e) => setStrategy(e.target.value as ResetStrategy)}
+                className={INPUT}
+              >
+                {Object.entries(STRATEGY_LABELS).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          {strategy === 'timestamp' && (
+            <Field label="Timestamp">
+              {(props) => (
+                <input
+                  {...props}
+                  type="datetime-local"
+                  value={timestamp}
+                  onChange={(e) => setTimestamp(e.target.value)}
+                  className={INPUT}
+                />
+              )}
+            </Field>
           )}
           {strategy === 'shift_by' && (
-            <div className="flex flex-col gap-1 text-sm text-slate-600">
-              <label htmlFor={ids.shift}>Shift by</label>
-              <input
-                id={ids.shift}
-                inputMode="numeric"
-                placeholder="-1000 rewinds, 1 skips one"
-                value={shift}
-                onChange={(e) => setShift(e.target.value)}
-                className={INPUT}
-              />
-            </div>
+            <Field label="Shift by">
+              {(props) => (
+                <input
+                  {...props}
+                  inputMode="numeric"
+                  placeholder="-1000 rewinds, 1 skips one"
+                  value={shift}
+                  onChange={(e) => setShift(e.target.value)}
+                  className={INPUT}
+                />
+              )}
+            </Field>
           )}
           <span title={blocked ?? undefined}>
             <button
