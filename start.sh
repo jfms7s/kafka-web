@@ -15,4 +15,7 @@ fi
 trap 'kill 0' EXIT INT TERM
 (cd "$root/backend" && uv run --locked uvicorn kafka_web.main:app --reload --host 127.0.0.1 --port 8000) &
 (cd "$root/frontend" && npm run dev) &
-wait
+# Stop as soon as either process exits; the trap then kills the other one.
+status=0
+wait -n || status=$?
+exit "$status"
