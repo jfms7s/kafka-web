@@ -488,6 +488,38 @@ describe('GroupDetail delete', () => {
     expect(url.searchParams.get('confirm')).toBe('billing')
   })
 
+  it('goes to the list without refetching the deleted group or flashing its 404', async () => {
+    let deleted = false
+    const user = setup({
+      remove: () => {
+        deleted = true
+        return new Response(null, { status: 204 })
+      },
+    })
+    const answer = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (request) =>
+      deleted && request.method === 'GET' && request.url.endsWith('/groups/billing')
+        ? Response.json({ code: 'group_not_found', message: 'No such group' }, { status: 404 })
+        : answer(request),
+    )
+    let flashed = false
+    const watcher = new MutationObserver(() => {
+      flashed ||= document.body.textContent?.includes('Could not load the group') ?? false
+    })
+    watcher.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+    await user.click(await screen.findByRole('button', { name: 'Delete group' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByRole('textbox'), 'billing')
+    const before = detailGets().length
+    await user.click(within(dialog).getByRole('button', { name: 'Delete group' }))
+
+    expect(await screen.findByText('group list page')).toBeInTheDocument()
+    watcher.disconnect()
+    expect(flashed).toBe(false)
+    expect(detailGets()).toHaveLength(before)
+  })
+
   it('toasts a failure and stays on the page', async () => {
     const user = setup({
       remove: () => Response.json({ code: 'group_not_empty', message: 'Group is not empty' }, { status: 409 }),
