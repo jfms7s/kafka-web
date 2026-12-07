@@ -785,3 +785,25 @@ def test_existing_loose_dirs_are_tightened_to_0700(
     store.create(sasl_ssl(certs))
     assert mode(root) == 0o700
     assert mode(root / "truststores") == 0o700
+
+
+def test_config_dir_owned_by_someone_else_is_config_file_invalid(
+    store: ClusterStore, root: Path, monkeypatch
+):
+    root.mkdir()
+    real_chmod = Path.chmod
+
+    def not_owner(self, mode, **kw):
+        if self == root:
+            raise PermissionError(1, "Operation not permitted", str(self))
+        return real_chmod(self, mode, **kw)
+
+    monkeypatch.setattr(Path, "chmod", not_owner)
+
+    with pytest.raises(ConfigFileInvalid) as exc:
+        store.create(plaintext())
+
+    assert exc.value.code == "config_file_invalid"
+    assert str(root) in exc.value.message
+    assert "KAFKA_WEB_CONFIG_DIR" in exc.value.message
+    assert not (root / "clusters.yaml").exists()

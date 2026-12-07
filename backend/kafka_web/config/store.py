@@ -92,8 +92,16 @@ def _read_if_readable(path: Path) -> bytes | None:
 
 
 def _ensure_private_dir(path: Path) -> None:
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path.chmod(0o700)  # mkdir's mode is masked by umask and ignored for pre-existing dirs
+    try:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.chmod(0o700)  # mkdir's mode is masked by umask and ignored for pre-existing dirs
+    except PermissionError:
+        # Typically a KAFKA_WEB_CONFIG_DIR owned by another user. The path is the user's own
+        # config location, not a secret.
+        raise ConfigFileInvalid(
+            f"Config directory {path} cannot be made private (0700): permission denied. "
+            "Use a directory you own, e.g. by setting KAFKA_WEB_CONFIG_DIR"
+        ) from None
 
 
 class ClusterStore:
