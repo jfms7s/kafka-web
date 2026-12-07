@@ -64,6 +64,11 @@ rm -f ca.key ca.srl broker.key broker.key.pk8 broker.csr broker.crt broker.ext
 chmod 0644 ca.pem broker.pem truststore.jks
 chmod 0755 "$tmp"
 cd "$here"
-rm -rf "$certs"
+# Swap in the new set; if this is interrupted, the previous set is still in dev/certs.old/.
+if [[ -e "$certs" ]]; then
+  rm -rf "$certs.old"
+  mv "$certs" "$certs.old"
+fi
 mv "$tmp" "$certs"
+rm -rf "$certs.old"
 echo "wrote $certs: ca.pem broker.pem truststore.jks (password: $truststore_password)"
