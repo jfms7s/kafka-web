@@ -22,7 +22,7 @@ from kafka_web.api.security import LOCAL_HOSTS, LocalOriginMiddleware, NoFraming
 from kafka_web.config.paths import config_dir
 from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
-from kafka_web.errors import AppError
+from kafka_web.errors import AppError, validation_failed_from
 from kafka_web.kafka.registry import ConnectionRegistry
 from kafka_web.services.stream import POLL_INTERVAL_S
 
@@ -55,10 +55,8 @@ async def _request_validation_error(request: Request, exc: Exception) -> JSONRes
     first = errors[0]
     if first.get("type") == "json_invalid":
         return _error(422, "validation_failed", "Request body is not valid JSON")
-    path = [str(part) for part in first.get("loc", ())[1:]]  # drop "body" / "query" / "path"
-    field = ".".join(path) or None
-    message = f"{field}: {first['msg']}" if field else str(first["msg"])
-    return _error(422, "validation_failed", message, field)
+    # loc_start=1 drops "body" / "query" / "path"
+    return await _app_error(request, validation_failed_from(errors, loc_start=1))
 
 
 async def _http_error(request: Request, exc: Exception) -> JSONResponse:
