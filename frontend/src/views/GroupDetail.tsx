@@ -254,6 +254,12 @@ interface RowState {
 
 /** The API field names the reset form shows an error under; others are toasted. */
 const RESET_FIELDS = ['topic', 'timestamp', 'shift']
+/** The fields of `RESET_FIELDS` the form has an input for under `strategy`. */
+const shownResetFields = (strategy: ResetStrategy): string[] => [
+  'topic',
+  ...(strategy === 'timestamp' ? ['timestamp'] : []),
+  ...(strategy === 'shift_by' ? ['shift'] : []),
+]
 
 const rowKey = (o: GroupOffset) => `${o.topic}/${o.partition}`
 const defaultRow = (o: GroupOffset): RowState => ({
@@ -304,6 +310,21 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
   const editRow = (o: GroupOffset, change: Partial<RowState>) =>
     setRowEdits((current) => ({ ...current, [rowKey(o)]: { ...row(o), ...change } }))
   const chosen = partitions.filter((o) => row(o).selected)
+
+  /** Drop the server's field errors except those `keep` accepts. */
+  const keepFieldErrors = (keep: (name: string) => boolean) =>
+    setFieldErrors((current) =>
+      Object.fromEntries(Object.entries(current).filter(([name]) => keep(name))),
+    )
+  // An edited field's error is about the old value, so it goes.
+  const clearFieldError = (name: string) => keepFieldErrors((other) => other !== name)
+  // A field the new strategy hides takes its error with it: it must not linger unseen and
+  // reappear with the field.
+  const changeStrategy = (next: ResetStrategy) => {
+    setStrategy(next)
+    const shown = shownResetFields(next)
+    keepFieldErrors((name) => shown.includes(name))
+  }
 
   /** The request body, or the reason the form is not ready. */
   function buildSpec(): ResetSpec | string {
@@ -369,7 +390,10 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
               <select
                 {...props}
                 value={topic}
-                onChange={(e) => setTopic(e.target.value)}
+                onChange={(e) => {
+                  setTopic(e.target.value)
+                  clearFieldError('topic')
+                }}
                 className={INPUT}
               >
                 {topics.map((t) => (
@@ -385,7 +409,7 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
               <select
                 {...props}
                 value={strategy}
-                onChange={(e) => setStrategy(e.target.value as ResetStrategy)}
+                onChange={(e) => changeStrategy(e.target.value as ResetStrategy)}
                 className={INPUT}
               >
                 {Object.entries(STRATEGY_LABELS).map(([value, label]) => (
@@ -403,7 +427,10 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
                   {...props}
                   type="datetime-local"
                   value={timestamp}
-                  onChange={(e) => setTimestamp(e.target.value)}
+                  onChange={(e) => {
+                    setTimestamp(e.target.value)
+                    clearFieldError('timestamp')
+                  }}
                   className={INPUT}
                 />
               )}
@@ -417,7 +444,10 @@ function ResetForm({ cluster, group, detail, blocked }: ResetFormProps) {
                   inputMode="numeric"
                   placeholder="-1000 rewinds, 1 skips one"
                   value={shift}
-                  onChange={(e) => setShift(e.target.value)}
+                  onChange={(e) => {
+                    setShift(e.target.value)
+                    clearFieldError('shift')
+                  }}
                   className={INPUT}
                 />
               )}

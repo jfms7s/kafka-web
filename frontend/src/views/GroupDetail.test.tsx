@@ -420,6 +420,56 @@ describe('GroupDetail precise reset', () => {
   })
 })
 
+describe('GroupDetail reset field errors', () => {
+  /** A preview refused with `message` under `field`. */
+  const refuse = (field: string, message: string) => () =>
+    Response.json({ code: 'validation_failed', message, field }, { status: 422 })
+
+  async function refusedShift(user: ReturnType<typeof userEvent.setup>) {
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Strategy' }), 'shift_by')
+    await user.type(screen.getByLabelText('Shift by'), '5')
+    await user.click(screen.getByRole('button', { name: 'Reset offsets' }))
+    expect(await screen.findByText('shift: out of range')).toBeInTheDocument()
+  }
+
+  it('shows a refused field under its input and clears it once that input is edited', async () => {
+    const user = setup({ preview: refuse('shift', 'shift: out of range') })
+    await refusedShift(user)
+    const shift = screen.getByLabelText('Shift by')
+    expect(shift).toHaveAccessibleDescription('shift: out of range')
+
+    await user.type(shift, '0')
+
+    expect(screen.queryByText('shift: out of range')).toBeNull()
+    expect(shift).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('drops the error of a field the new strategy hides, so it cannot come back unseen', async () => {
+    const user = setup({ preview: refuse('shift', 'shift: out of range') })
+    await refusedShift(user)
+    const strategy = screen.getByRole('combobox', { name: 'Strategy' })
+
+    await user.selectOptions(strategy, 'earliest')
+    await user.selectOptions(strategy, 'shift_by')
+
+    expect(screen.getByLabelText('Shift by')).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByText('shift: out of range')).toBeNull()
+  })
+
+  it('keeps a topic error across a strategy change and clears it once the topic changes', async () => {
+    const user = setup({ preview: refuse('topic', 'topic: unknown') })
+    await user.click(await screen.findByRole('button', { name: 'Reset offsets' }))
+    const topic = screen.getByRole('combobox', { name: 'Topic' })
+    expect(await screen.findByText('topic: unknown')).toBeInTheDocument()
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Strategy' }), 'timestamp')
+    expect(topic).toHaveAccessibleDescription('topic: unknown')
+
+    await user.selectOptions(topic, 'orders')
+    expect(screen.queryByText('topic: unknown')).toBeNull()
+  })
+})
+
 describe('GroupDetail delete', () => {
   it('sends the typed group id as confirm and returns to the list', async () => {
     const user = setup()
