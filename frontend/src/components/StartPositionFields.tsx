@@ -1,3 +1,4 @@
+import type { FieldErrors } from '../api/fieldErrors'
 import type { StartForm, StartMode } from '../lib/startPosition'
 import { Field } from './Field'
 import { INPUT } from './styles'
@@ -10,6 +11,8 @@ interface StartPositionFieldsProps<Mode extends StartMode> {
   modes: Record<Mode, string>
   partitions?: readonly { id: number }[]
   disabled?: boolean
+  /** Errors to show under the inputs, by input name (`offset`, `timestamp`, `partition`). */
+  errors?: FieldErrors
 }
 
 /**
@@ -22,6 +25,7 @@ export function StartPositionFields<Mode extends StartMode>({
   modes,
   partitions,
   disabled,
+  errors,
 }: StartPositionFieldsProps<Mode>) {
   return (
     <>
@@ -43,7 +47,7 @@ export function StartPositionFields<Mode extends StartMode>({
         )}
       </Field>
       {form.start === 'offset' && (
-        <Field label="Offset">
+        <Field label="Offset" error={errors?.offset}>
           {(props) => (
             <input
               {...props}
@@ -58,7 +62,7 @@ export function StartPositionFields<Mode extends StartMode>({
         </Field>
       )}
       {form.start === 'timestamp' && (
-        <Field label="Timestamp">
+        <Field label="Timestamp" error={errors?.timestamp}>
           {(props) => (
             <input
               {...props}
@@ -71,7 +75,7 @@ export function StartPositionFields<Mode extends StartMode>({
           )}
         </Field>
       )}
-      <Field label="Partition">
+      <Field label="Partition" error={errors?.partition}>
         {(props) => (
           <select
             {...props}
