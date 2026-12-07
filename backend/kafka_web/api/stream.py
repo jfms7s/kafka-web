@@ -18,22 +18,22 @@ import json
 import logging
 import threading
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
 from confluent_kafka import Message
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 from kafka_web.api.deps import get_registry
+from kafka_web.api.schemas.stream import StreamRequest
 from kafka_web.api.security import request_is_same_origin
 from kafka_web.errors import AppError, BrokerError, validation_failed_from
 from kafka_web.kafka.consumer import validate_start
 from kafka_web.kafka.registry import ConnectionRegistry
-from kafka_web.services.decode import MessageView, to_message_view
+from kafka_web.services.decode import to_message_view
 from kafka_web.services.stream import (
     WORST_CASE_STOP_S,
     BoundedDropQueue,
-    StreamParams,
     StreamWorker,
 )
 
@@ -52,38 +52,6 @@ FRAME_MAX_CHARS = 4 * 1024 * 1024
 # consumer and thread scheduling.
 JOIN_TIMEOUT_S = WORST_CASE_STOP_S + 1.0
 
-
-class MessagesFrame(BaseModel):
-    """Describes the `messages` frame for the OpenAPI schema; the frame itself is assembled as
-    JSON text by `_messages_frame` (each item already serialised) and never built from this."""
-
-    type: Literal["messages"]
-    items: list[MessageView]
-
-
-class DroppedFrame(BaseModel):
-    type: Literal["dropped"]
-    count: int
-
-
-class ErrorFrame(BaseModel):
-    """`AppError.to_body()` plus the frame type."""
-
-    type: Literal["error"]
-    code: str
-    message: str
-    field: str | None = None
-
-
-class ClosedFrame(BaseModel):
-    type: Literal["closed"]
-    reason: Literal["cluster_changed"]
-
-
-FRAME_MODELS: tuple[type[BaseModel], ...] = (MessagesFrame, DroppedFrame, ErrorFrame, ClosedFrame)
-# The stream's query parameters; the models above are not used by any HTTP route, so FastAPI
-# leaves them (and `StreamParams`) out of `app.openapi()`: `openapi_dump` adds them.
-SCHEMA_MODELS: tuple[type[BaseModel], ...] = (*FRAME_MODELS, StreamParams)
 
 _CLOSE_NORMAL = status.WS_1000_NORMAL_CLOSURE
 _CLOSE_GOING_AWAY = status.WS_1001_GOING_AWAY
@@ -164,12 +132,12 @@ def _error_end(exc: AppError, code: int) -> _End:
 
 def _parse(
     start: str, offset: str | None, timestamp: str | None, partition: str | None
-) -> StreamParams:
+) -> StreamRequest:
     """Validate the raw query strings; any failure is a 422-style error frame, never a refused
     handshake (FastAPI would reject a typed parameter before the endpoint could answer)."""
     raw = {"start": start, "offset": offset, "timestamp": timestamp, "partition": partition}
     try:
-        params = StreamParams.model_validate(raw)
+        params = StreamRequest.model_validate(raw)
     except ValidationError as exc:  # the message never echoes the input
         errors = exc.errors(include_url=False, include_input=False, include_context=False)
         raise validation_failed_from(errors) from None

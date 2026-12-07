@@ -21,8 +21,8 @@ const text = (data: string, json?: unknown) => ({
   encoding: 'utf-8',
   data,
   is_json: json !== undefined,
-}) satisfies Schema<'Decoded'>
-const NULL = { encoding: 'null', data: null, is_json: false } satisfies Schema<'Decoded'>
+}) satisfies Schema<'DecodedView'>
+const NULL = { encoding: 'null', data: null, is_json: false } satisfies Schema<'DecodedView'>
 
 const messages = [
   {

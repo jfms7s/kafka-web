@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from keyring.backends.null import Keyring as NullKeyring
 
 from kafka_web.api.app import create_app
-from kafka_web.api.stream import SCHEMA_MODELS
+from kafka_web.api.schemas.stream import SCHEMA_MODELS
 from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
 

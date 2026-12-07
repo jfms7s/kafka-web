@@ -14,6 +14,12 @@ from starlette.websockets import WebSocketDisconnect
 
 from kafka_web.api import stream as stream_api
 from kafka_web.api.app import create_app
+from kafka_web.api.schemas import (
+    ClosedFrameView,
+    DroppedFrameView,
+    ErrorFrameView,
+    MessagesFrameView,
+)
 from kafka_web.config.models import ClusterInput
 from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
@@ -544,15 +550,15 @@ def test_the_frames_sent_match_their_schema_models() -> None:
     queue.put(FakeMessage(offset=0, value=b'{"n": 1}', headers=[("h", b"v")]))
     queue.put(FakeMessage(offset=1, key=b"k", value=None))  # pushes out the first: a drop
     dropped, messages = [json.loads(t) for t in stream_api.encode_batch(queue).frames]
-    _assert_matches(stream_api.DroppedFrame, dropped)
-    _assert_matches(stream_api.MessagesFrame, messages)
+    _assert_matches(DroppedFrameView, dropped)
+    _assert_matches(MessagesFrameView, messages)
     for model, frame in [
         (
-            stream_api.ErrorFrame,
+            ErrorFrameView,
             stream_api._error_end(ValidationFailed("bad", field="offset"), 1008).frame,
         ),
-        (stream_api.ErrorFrame, stream_api._error_end(ValidationFailed("bad"), 1008).frame),
-        (stream_api.ClosedFrame, stream_api._CLUSTER_CHANGED.frame),
+        (ErrorFrameView, stream_api._error_end(ValidationFailed("bad"), 1008).frame),
+        (ClosedFrameView, stream_api._CLUSTER_CHANGED.frame),
     ]:
         assert frame is not None
         _assert_matches(model, json.loads(json.dumps(frame)))

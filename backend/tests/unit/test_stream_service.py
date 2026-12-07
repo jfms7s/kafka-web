@@ -7,10 +7,11 @@ import pytest
 from confluent_kafka import OFFSET_END, IsolationLevel, KafkaError, KafkaException
 from pydantic import ValidationError
 
+from kafka_web.api.schemas import StreamRequest
 from kafka_web.errors import BrokerError, NotFound, ValidationFailed
 from kafka_web.kafka.consumer import validate_start
 from kafka_web.services import stream as stream_service
-from kafka_web.services.stream import BoundedDropQueue, StreamParams, StreamWorker
+from kafka_web.services.stream import BoundedDropQueue, StreamWorker
 from tests.fakes import (
     ErrorEvent,
     FakeMessage,
@@ -28,28 +29,28 @@ def view(offset: int) -> FakeMessage:
     return FakeMessage(offset=offset, value=f"v{offset}".encode())
 
 
-# --- StreamParams -----------------------------------------------------------------------------
+# --- StreamRequest -----------------------------------------------------------------------------
 
 
 def test_params_default_to_latest() -> None:
-    assert StreamParams() == StreamParams(start="latest")
+    assert StreamRequest() == StreamRequest(start="latest")
 
 
 @pytest.mark.parametrize("bad", [{"start": "earliest"}, {"start": "middle"}, {"timestamp": -1}])
 def test_params_reject_unknown_start_and_negative_timestamp(bad: dict) -> None:
     with pytest.raises(ValidationError):
-        StreamParams.model_validate(bad)
+        StreamRequest.model_validate(bad)
 
 
 @pytest.mark.parametrize(
     ("params", "field"),
     [
-        (StreamParams(start="offset", offset=3), "partition"),
-        (StreamParams(start="offset", partition=0), "offset"),
-        (StreamParams(start="timestamp"), "timestamp"),
+        (StreamRequest(start="offset", offset=3), "partition"),
+        (StreamRequest(start="offset", partition=0), "offset"),
+        (StreamRequest(start="timestamp"), "timestamp"),
     ],
 )
-def test_params_cross_field_rules_match_snapshot(params: StreamParams, field: str) -> None:
+def test_params_cross_field_rules_match_snapshot(params: StreamRequest, field: str) -> None:
     with pytest.raises(ValidationFailed) as caught:
         validate_start(params)
     assert caught.value.field == field
@@ -200,7 +201,7 @@ def test_try_put_takes_a_single_item_over_the_byte_bound_into_an_empty_queue() -
 
 def start_worker(
     consumers: LiveConsumers,
-    params: StreamParams | None = None,
+    params: StreamRequest | None = None,
     topic: str = "orders",
     conf: dict[str, str] | None = None,
     queue: BoundedDropQueue | None = None,
@@ -210,7 +211,7 @@ def start_worker(
         conf or CONF,
         consumers.admin,
         topic,
-        params or StreamParams(),
+        params or StreamRequest(),
         queue,
         stop,
         consumer_factory=consumers,
@@ -243,7 +244,7 @@ def stopped(worker: StreamWorker, stop: threading.Event) -> None:
 
 def test_worker_is_a_daemon_thread() -> None:
     worker = StreamWorker(
-        CONF, FakeOffsetsAdmin(), "orders", StreamParams(), BoundedDropQueue(), threading.Event()
+        CONF, FakeOffsetsAdmin(), "orders", StreamRequest(), BoundedDropQueue(), threading.Event()
     )
     assert worker.daemon
 
@@ -261,7 +262,7 @@ def test_latest_assigns_offset_end_on_every_partition() -> None:
 
 def test_latest_with_partition_assigns_only_that_partition() -> None:
     consumers = LiveConsumers(marks={0: (0, 5), 1: (2, 9)})
-    worker, _, stop = start_worker(consumers, StreamParams(partition=1))
+    worker, _, stop = start_worker(consumers, StreamRequest(partition=1))
 
     consumer = started(consumers)
     stopped(worker, stop)
@@ -273,7 +274,7 @@ def test_offset_start_is_clamped_to_the_watermarks() -> None:
     for offset, expected in [(20, 20), (3, 10), (100, 50)]:
         consumers = LiveConsumers(marks={0: (0, 0), 2: (10, 50)})
         worker, _, stop = start_worker(
-            consumers, StreamParams(start="offset", offset=offset, partition=2)
+            consumers, StreamRequest(start="offset", offset=offset, partition=2)
         )
         consumer = started(consumers)
         stopped(worker, stop)
@@ -293,7 +294,7 @@ def test_the_high_watermark_is_looked_up_at_the_consumers_isolation_level(
 ) -> None:
     consumers = LiveConsumers(marks={0: (0, 10)})
     worker, _, stop = start_worker(
-        consumers, StreamParams(start="offset", offset=0, partition=0), conf={**CONF, **extra}
+        consumers, StreamRequest(start="offset", offset=0, partition=0), conf={**CONF, **extra}
     )
 
     started(consumers)
@@ -304,7 +305,7 @@ def test_the_high_watermark_is_looked_up_at_the_consumers_isolation_level(
 
 def test_timestamp_start_waits_at_the_end_of_partitions_without_newer_messages() -> None:
     consumers = LiveConsumers(marks={0: (0, 10), 1: (0, 7)}, times={0: 4, 1: -1})
-    worker, _, stop = start_worker(consumers, StreamParams(start="timestamp", timestamp=1234))
+    worker, _, stop = start_worker(consumers, StreamRequest(start="timestamp", timestamp=1234))
 
     consumer = started(consumers)
     stopped(worker, stop)
@@ -382,7 +383,7 @@ def test_stop_set_before_start_never_assigns() -> None:
         CONF,
         consumers.admin,
         "orders",
-        StreamParams(),
+        StreamRequest(),
         queue,
         stop,
         consumer_factory=consumers,
@@ -556,7 +557,7 @@ def test_confirming_a_client_error_after_a_stop_does_not_probe() -> None:
     consumer = LiveFakeConsumer(CONF)
     stop = threading.Event()
     worker = StreamWorker(
-        CONF, FakeOffsetsAdmin(), "orders", StreamParams(), BoundedDropQueue(), stop
+        CONF, FakeOffsetsAdmin(), "orders", StreamRequest(), BoundedDropQueue(), stop
     )
     worker._client_error = KafkaError(KafkaError._ALL_BROKERS_DOWN)
     stop.set()
@@ -581,7 +582,7 @@ def test_unknown_topic_fails_setup_without_assigning() -> None:
 
 def test_unknown_partition_fails_setup() -> None:
     consumers = LiveConsumers(marks={0: (0, 1)})
-    worker, _, _ = start_worker(consumers, StreamParams(partition=4))
+    worker, _, _ = start_worker(consumers, StreamRequest(partition=4))
     worker.join(timeout=2)
 
     assert isinstance(worker.error, ValidationFailed)
@@ -692,7 +693,7 @@ def test_stream_consumer_never_auto_creates_topics_whatever_the_client_config() 
         conf,
         consumers.admin,
         "orders",
-        StreamParams(),
+        StreamRequest(),
         BoundedDropQueue(),
         stop,
         consumer_factory=consumers,
@@ -754,10 +755,10 @@ def wait_until(condition: Callable[[], bool], timeout: float = 2.0) -> bool:
 
 @pytest.mark.parametrize(
     "params",
-    [StreamParams(start="timestamp", timestamp=0), StreamParams(start="offset", offset=0)],
+    [StreamRequest(start="timestamp", timestamp=0), StreamRequest(start="offset", offset=0)],
 )
 def test_a_replay_delivers_every_message_in_order_and_never_exceeds_the_bound(
-    params: StreamParams,
+    params: StreamRequest,
 ) -> None:
     consumers = LiveConsumers(marks={0: (0, 5000)}, times={0: 0})
     queue = SizeTrackingQueue()
@@ -778,7 +779,7 @@ def test_a_replay_with_a_full_queue_stops_polling_and_holds_one_message() -> Non
     consumers = LiveConsumers(marks={0: (0, 100)}, times={0: 0})
     queue = BoundedDropQueue(maxsize=10)
     worker, _, stop = start_worker(
-        consumers, StreamParams(start="timestamp", timestamp=0), queue=queue
+        consumers, StreamRequest(start="timestamp", timestamp=0), queue=queue
     )
     consumer = started(consumers)
     consumer.feed(*[view(i) for i in range(100)])
@@ -798,7 +799,7 @@ def test_a_replay_holds_a_message_that_would_pass_the_byte_bound() -> None:
     consumers = LiveConsumers(marks={0: (0, 100)}, times={0: 0})
     queue = SizeTrackingQueue(maxsize=1000, max_bytes=500)
     worker, _, stop = start_worker(
-        consumers, StreamParams(start="timestamp", timestamp=0), queue=queue
+        consumers, StreamRequest(start="timestamp", timestamp=0), queue=queue
     )
     consumer = started(consumers)
     consumer.feed(*[FakeMessage(offset=i, value=b"x" * 100) for i in range(40)])
@@ -833,7 +834,7 @@ def test_a_stop_while_a_message_is_held_ends_promptly_and_closes_the_consumer() 
     consumers = LiveConsumers(marks={0: (0, 100)}, times={0: 0})
     queue = BoundedDropQueue(maxsize=10)
     worker, _, stop = start_worker(
-        consumers, StreamParams(start="timestamp", timestamp=0), queue=queue
+        consumers, StreamRequest(start="timestamp", timestamp=0), queue=queue
     )
     consumer = started(consumers)
     consumer.feed(*[view(i) for i in range(100)])
@@ -853,7 +854,7 @@ def test_an_error_queued_while_a_message_is_held_ends_the_stream_once_polling_re
     consumers = LiveConsumers(marks={0: (0, 100)}, times={0: 0})
     queue = BoundedDropQueue(maxsize=10)
     worker, _, _ = start_worker(
-        consumers, StreamParams(start="timestamp", timestamp=0), queue=queue
+        consumers, StreamRequest(start="timestamp", timestamp=0), queue=queue
     )
     consumer = started(consumers)
     consumer.feed(*[view(i) for i in range(100)])

@@ -8,11 +8,11 @@ from fastapi.testclient import TestClient
 
 from kafka_web.api import messages as messages_api
 from kafka_web.api.app import create_app
+from kafka_web.api.schemas import SnapshotRequest
 from kafka_web.config.models import ClusterInput
 from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
 from kafka_web.kafka.registry import ConnectionRegistry
-from kafka_web.services.consume import SnapshotParams
 from kafka_web.services.decode import to_message_view
 from tests.conftest import MemoryKeyring
 from tests.fakes import FakeMessage, Fakes
@@ -24,7 +24,9 @@ LOCAL = "http://127.0.0.1:8000"
 def calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     recorded: list[dict[str, Any]] = []
 
-    def fake_consume(client_config: dict[str, str], admin: Any, topic: str, params: SnapshotParams):
+    def fake_consume(
+        client_config: dict[str, str], admin: Any, topic: str, params: SnapshotRequest
+    ):
         recorded.append({"conf": client_config, "admin": admin, "topic": topic, "params": params})
         return [to_message_view(FakeMessage(partition=1, offset=4, key=b"k", value=b'{"a": 1}'))]
 
@@ -61,7 +63,7 @@ def test_defaults_and_cluster_config_reach_the_service(client: TestClient, calls
     [call] = calls
     assert call["topic"] == "orders"
     assert call["conf"]["bootstrap.servers"] == "b1:9092"
-    assert call["params"] == SnapshotParams()
+    assert call["params"] == SnapshotRequest()
 
 
 def test_snapshot_reuses_the_open_connections_config_and_admin(
@@ -89,7 +91,7 @@ def test_query_parameters_are_parsed(client: TestClient, calls: list) -> None:
     query = "count=7&timeout=3.5&start=offset&offset=12&partition=2"
     client.get(f"/api/clusters/dev/topics/orders/messages?{query}")
 
-    assert calls[0]["params"] == SnapshotParams(
+    assert calls[0]["params"] == SnapshotRequest(
         count=7, timeout=3.5, start="offset", offset=12, partition=2
     )
 

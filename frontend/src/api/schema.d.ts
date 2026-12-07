@@ -416,8 +416,8 @@ export interface components {
             /** Group Id */
             group_id: string;
         };
-        /** Decoded */
-        Decoded: {
+        /** DecodedView */
+        DecodedView: {
             /**
              * Encoding
              * @enum {string}
@@ -466,7 +466,7 @@ export interface components {
         HeaderView: {
             /** Key */
             key: string;
-            value: components["schemas"]["Decoded"];
+            value: components["schemas"]["DecodedView"];
         };
         /** MemberView */
         MemberView: {
@@ -497,8 +497,8 @@ export interface components {
              * @enum {string}
              */
             timestamp_type: "create" | "log_append" | "none";
-            key: components["schemas"]["Decoded"];
-            value: components["schemas"]["Decoded"];
+            key: components["schemas"]["DecodedView"];
+            value: components["schemas"]["DecodedView"];
             /** Headers */
             headers: components["schemas"]["HeaderView"][];
         };
@@ -673,11 +673,11 @@ export interface components {
             ctx?: Record<string, never>;
         };
         /**
-         * MessagesFrame
+         * MessagesFrameView
          * @description Describes the `messages` frame for the OpenAPI schema; the frame itself is assembled as
          *     JSON text by `_messages_frame` (each item already serialised) and never built from this.
          */
-        MessagesFrame: {
+        MessagesFrameView: {
             /**
              * Type
              * @constant
@@ -686,8 +686,8 @@ export interface components {
             /** Items */
             items: components["schemas"]["MessageView"][];
         };
-        /** DroppedFrame */
-        DroppedFrame: {
+        /** DroppedFrameView */
+        DroppedFrameView: {
             /**
              * Type
              * @constant
@@ -697,10 +697,10 @@ export interface components {
             count: number;
         };
         /**
-         * ErrorFrame
+         * ErrorFrameView
          * @description `AppError.to_body()` plus the frame type.
          */
-        ErrorFrame: {
+        ErrorFrameView: {
             /**
              * Type
              * @constant
@@ -713,8 +713,8 @@ export interface components {
             /** Field */
             field?: string | null;
         };
-        /** ClosedFrame */
-        ClosedFrame: {
+        /** ClosedFrameView */
+        ClosedFrameView: {
             /**
              * Type
              * @constant
@@ -726,8 +726,8 @@ export interface components {
              */
             reason: "cluster_changed";
         };
-        /** StreamParams */
-        StreamParams: {
+        /** StreamRequest */
+        StreamRequest: {
             /**
              * Start
              * @default latest

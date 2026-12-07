@@ -11,13 +11,14 @@ from kafka_web.api.schemas import (
     MessageListView,
     PublishedView,
     PublishRequest,
+    SnapshotRequest,
 )
 from kafka_web.api.uploads import read_upload
 from kafka_web.errors import ValidationFailed
 from kafka_web.kafka.registry import ConnectionRegistry
 from kafka_web.kafka.timeouts import PUBLISH_FLUSH_S
 from kafka_web.services import publish as publishing
-from kafka_web.services.consume import SnapshotParams, consume_snapshot
+from kafka_web.services.consume import consume_snapshot
 
 router = APIRouter()
 
@@ -27,7 +28,7 @@ FLUSH_TIMEOUT_S = PUBLISH_FLUSH_S  # kept as a module attribute: tests patch it
 
 @router.get("/clusters/{name}/topics/{topic}/messages")
 def snapshot_messages(
-    name: str, topic: str, params: Annotated[SnapshotParams, Query()], registry: RegistryDep
+    name: str, topic: str, params: Annotated[SnapshotRequest, Query()], registry: RegistryDep
 ) -> MessageListView:
     # A per-request consumer built from the open connection's config; the connection's admin
     # answers the watermark lookup. Resolved here, after `params` is validated: as a dependency

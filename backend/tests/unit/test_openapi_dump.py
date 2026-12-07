@@ -15,7 +15,13 @@ def test_dump_prints_the_openapi_document(capsys: pytest.CaptureFixture[str]) ->
 def test_dump_includes_the_stream_frames_and_query(capsys: pytest.CaptureFixture[str]) -> None:
     openapi_dump.main()
     schemas = json.loads(capsys.readouterr().out)["components"]["schemas"]
-    for name in ("MessagesFrame", "DroppedFrame", "ErrorFrame", "ClosedFrame", "StreamParams"):
+    for name in (
+        "MessagesFrameView",
+        "DroppedFrameView",
+        "ErrorFrameView",
+        "ClosedFrameView",
+        "StreamRequest",
+    ):
         assert name in schemas
-    assert "field" in schemas["ErrorFrame"]["properties"]
-    assert "field" not in schemas["ErrorFrame"]["required"]
+    assert "field" in schemas["ErrorFrameView"]["properties"]
+    assert "field" not in schemas["ErrorFrameView"]["required"]

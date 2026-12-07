@@ -13,8 +13,8 @@ from typing import Any
 
 from confluent_kafka import Consumer, KafkaError, TopicPartition
 from confluent_kafka.admin import AdminClient
-from pydantic import BaseModel, Field
 
+from kafka_web.api.schemas.messages import MessageView, SnapshotRequest
 from kafka_web.kafka.client_config import consumer_isolation_level, snapshot_consumer_config
 from kafka_web.kafka.consumer import (
     SETUP_BUDGET_S,
@@ -25,11 +25,8 @@ from kafka_web.kafka.consumer import (
     validate_start,
 )
 from kafka_web.kafka.errors import map_kafka_exception, mapped_kafka_call
-from kafka_web.services.decode import MessageView, to_message_view
+from kafka_web.services.decode import to_message_view
 from kafka_web.services.offsets import (
-    INT32_MAX,
-    INT64_MAX,
-    StartMode,
     end_offsets,
     is_done,
     plan_start_offsets,
@@ -39,18 +36,6 @@ POLL_SLICE_S = 0.5  # longest single wait: keeps the deadline check responsive
 BATCH_SIZE = 500  # most messages one loop turn takes (one `poll()`, then one `consume()` drain)
 
 logger = logging.getLogger(__name__)
-
-
-class SnapshotParams(BaseModel):
-    count: int = Field(100, ge=1, le=10_000)
-    timeout: float = Field(10, ge=1, le=60)
-    start: StartMode = "latest"
-    # start == "offset": required, and so is `partition`
-    offset: int | None = Field(None, le=INT64_MAX)
-    # start == "timestamp": required (epoch ms). Negative values are ListOffsets sentinels
-    # (-1 latest, -2 earliest, -3 max timestamp), not times.
-    timestamp: int | None = Field(None, ge=0, le=INT64_MAX)
-    partition: int | None = Field(None, le=INT32_MAX)
 
 
 def _poll_until_done(
@@ -107,7 +92,7 @@ def consume_snapshot(
     client_config: dict[str, str],
     admin: AdminClient,
     topic: str,
-    params: SnapshotParams,
+    params: SnapshotRequest,
     consumer_factory: Callable[[dict[str, Any]], Consumer] = Consumer,
     clock: Callable[[], float] = time.monotonic,
 ) -> list[MessageView]:
@@ -126,7 +111,7 @@ def _snapshot(
     consumer_conf: dict[str, Any],
     admin: AdminClient,
     topic: str,
-    params: SnapshotParams,
+    params: SnapshotRequest,
     clock: Callable[[], float],
 ) -> list[MessageView]:
     setup = Budget(SETUP_BUDGET_S, clock)

@@ -22,7 +22,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any
 
 from confluent_kafka import (
     OFFSET_END,
@@ -33,8 +33,8 @@ from confluent_kafka import (
     TopicPartition,
 )
 from confluent_kafka.admin import AdminClient
-from pydantic import BaseModel, Field
 
+from kafka_web.api.schemas.stream import StreamRequest
 from kafka_web.errors import AppError
 from kafka_web.kafka.client_config import consumer_isolation_level, stream_consumer_config
 from kafka_web.kafka.consumer import (
@@ -45,7 +45,7 @@ from kafka_web.kafka.consumer import (
     partition_ids,
 )
 from kafka_web.kafka.errors import map_kafka_exception, mapped_kafka_call
-from kafka_web.services.offsets import INT32_MAX, INT64_MAX, plan_start_offsets
+from kafka_web.services.offsets import plan_start_offsets
 
 QUEUE_SIZE = 1000
 # The queue also holds at most this many payload bytes (keys, values, headers). The count bound
@@ -84,15 +84,6 @@ _FATAL_CLIENT_ERRORS = {
 }
 
 logger = logging.getLogger(__name__)
-
-
-class StreamParams(BaseModel):
-    start: Literal["latest", "offset", "timestamp"] = "latest"  # latest = new messages only
-    # start == "offset": required, and so is `partition`
-    offset: int | None = Field(None, le=INT64_MAX)
-    # start == "timestamp": required (epoch ms)
-    timestamp: int | None = Field(None, ge=0, le=INT64_MAX)
-    partition: int | None = Field(None, le=INT32_MAX)
 
 
 class _Stopped(Exception):
@@ -187,7 +178,7 @@ class StreamWorker(threading.Thread):
         client_config: dict[str, str],
         admin: AdminClient,
         topic: str,
-        params: StreamParams,
+        params: StreamRequest,
         queue: BoundedDropQueue[Message],
         stop: threading.Event,
         consumer_factory: Callable[[dict[str, Any]], Consumer] = Consumer,
