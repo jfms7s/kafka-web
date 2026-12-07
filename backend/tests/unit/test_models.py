@@ -285,12 +285,20 @@ NON_ALLOWED_EXTRA = ["queued.min.messages", "client.id", "made.up.key"]
 
 
 @pytest.mark.parametrize(
-    "key", ["plugin.library.paths", "ssl.engine.location", "enable.ssl.certificate.verification"]
+    ("key", "specific"),
+    [
+        ("plugin.library.paths", "can load native code"),
+        ("ssl.engine.location", "can load native code"),
+        ("enable.ssl.certificate.verification", "verification cannot be disabled"),
+    ],
 )
-def test_input_still_rejects_denylisted_keys(key):
+def test_input_still_rejects_denylisted_keys(key, specific):
     with pytest.raises(ValidationFailed) as exc:
         ClusterInput(name="a", env="dev", bootstrap_servers="b:1", extra={key: "x"})
     assert exc.value.field == "extra"
+    # The specific denylist message wins over the generic allowlist one.
+    assert specific in exc.value.message
+    assert "allowed:" not in exc.value.message
 
 
 @pytest.mark.parametrize("key", NON_ALLOWED_EXTRA)
