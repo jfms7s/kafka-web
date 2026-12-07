@@ -96,6 +96,10 @@ def test_unknown_cluster_is_404(client: TestClient, calls: list) -> None:
         ("start=middle", "start"),
         ("start=timestamp&timestamp=-1", "timestamp"),
         ("count=abc", "count"),
+        # Past librdkafka's int64 offsets/timestamps and int32 partitions.
+        (f"start=timestamp&timestamp={2**63}", "timestamp"),
+        (f"start=offset&partition=0&offset={2**63}", "offset"),
+        (f"partition={2**31}", "partition"),
     ],
 )
 def test_out_of_range_parameters_are_422(

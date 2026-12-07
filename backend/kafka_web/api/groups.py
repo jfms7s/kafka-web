@@ -10,11 +10,9 @@ from kafka_web.api.deps import RegistryDep, open_connection, require_confirm, wr
 from kafka_web.config.models import ClusterConfig
 from kafka_web.errors import ValidationFailed
 from kafka_web.services import groups as group_service
+from kafka_web.services.offsets import INT32_MAX, INT64_MAX
 
 router = APIRouter()
-
-INT32_MAX = 2**31 - 1
-INT64_MAX = 2**63 - 1
 
 WritableCluster = Annotated[ClusterConfig, Depends(writable_cluster)]
 
@@ -88,7 +86,9 @@ class ResetRequest(BaseModel):
 
     topic: str = Field(min_length=1)
     strategy: Literal["earliest", "latest", "timestamp", "to_offset", "shift_by"]
-    timestamp: int | None = Field(default=None, ge=0, description="Epoch milliseconds")
+    timestamp: int | None = Field(
+        default=None, ge=0, le=INT64_MAX, description="Epoch milliseconds"
+    )
     partitions: list[PartitionTarget] | None = Field(
         default=None,
         min_length=1,

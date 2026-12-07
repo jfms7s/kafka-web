@@ -17,7 +17,14 @@ from kafka_web.errors import KafkaTimeout, NotFound, ValidationFailed
 from kafka_web.kafka.client_config import consumer_config
 from kafka_web.kafka.errors import call_with_timeout, map_kafka_exception
 from kafka_web.services.decode import MessageView, to_message_view
-from kafka_web.services.offsets import StartMode, end_offsets, is_done, plan_start_offsets
+from kafka_web.services.offsets import (
+    INT32_MAX,
+    INT64_MAX,
+    StartMode,
+    end_offsets,
+    is_done,
+    plan_start_offsets,
+)
 
 CALL_TIMEOUT_S = 10.0  # one metadata, watermark or offsets-for-times call
 # All setup calls together (metadata + watermarks + offsets-for-times) share this budget; the
@@ -32,11 +39,12 @@ class SnapshotParams(BaseModel):
     count: int = Field(100, ge=1, le=10_000)
     timeout: float = Field(10, ge=1, le=60)
     start: StartMode = "latest"
-    offset: int | None = None  # start == "offset": required, and so is `partition`
+    # start == "offset": required, and so is `partition`
+    offset: int | None = Field(None, le=INT64_MAX)
     # start == "timestamp": required (epoch ms). Negative values are ListOffsets sentinels
     # (-1 latest, -2 earliest, -3 max timestamp), not times.
-    timestamp: int | None = Field(None, ge=0)
-    partition: int | None = None
+    timestamp: int | None = Field(None, ge=0, le=INT64_MAX)
+    partition: int | None = Field(None, le=INT32_MAX)
 
 
 class StartParams(Protocol):

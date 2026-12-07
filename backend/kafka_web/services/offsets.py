@@ -6,6 +6,11 @@ from typing import Literal
 StartMode = Literal["earliest", "latest", "offset", "timestamp"]
 Watermarks = dict[int, tuple[int, int]]  # partition -> (low, high)
 
+# librdkafka holds offsets and timestamps in int64 and partitions in int32; a larger Python int
+# makes the binding raise OverflowError, so request models cap their fields at these.
+INT32_MAX = 2**31 - 1
+INT64_MAX = 2**63 - 1
+
 
 def _has_data(marks: Watermarks) -> Watermarks:
     return {p: (low, high) for p, (low, high) in marks.items() if high > low}

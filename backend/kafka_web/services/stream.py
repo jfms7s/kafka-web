@@ -34,7 +34,7 @@ from kafka_web.services.consume import (
     lookup_timestamp_offsets,
     partition_ids,
 )
-from kafka_web.services.offsets import plan_start_offsets
+from kafka_web.services.offsets import INT32_MAX, INT64_MAX, plan_start_offsets
 
 QUEUE_SIZE = 1000
 POLL_INTERVAL_S = 0.5
@@ -67,9 +67,11 @@ logger = logging.getLogger(__name__)
 
 class StreamParams(BaseModel):
     start: Literal["latest", "offset", "timestamp"] = "latest"  # latest = new messages only
-    offset: int | None = None  # start == "offset": required, and so is `partition`
-    timestamp: int | None = Field(None, ge=0)  # start == "timestamp": required (epoch ms)
-    partition: int | None = None
+    # start == "offset": required, and so is `partition`
+    offset: int | None = Field(None, le=INT64_MAX)
+    # start == "timestamp": required (epoch ms)
+    timestamp: int | None = Field(None, ge=0, le=INT64_MAX)
+    partition: int | None = Field(None, le=INT32_MAX)
 
 
 class _Stopped(Exception):

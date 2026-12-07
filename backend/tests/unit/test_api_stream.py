@@ -244,6 +244,10 @@ def test_active_streams_counts_open_streams(client: TestClient, consumers: LiveC
         ("start=timestamp", "timestamp"),
         ("start=offset&offset=3", "partition"),
         ("start=offset&partition=0", "offset"),
+        # Past librdkafka's int64 offsets/timestamps and int32 partitions.
+        (f"start=timestamp&timestamp={2**63}", "timestamp"),
+        (f"start=offset&partition=0&offset={2**63}", "offset"),
+        (f"partition={2**31}", "partition"),
     ],
 )
 def test_invalid_params_send_an_error_frame_then_close_1008(

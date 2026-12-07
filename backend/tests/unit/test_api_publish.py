@@ -145,6 +145,17 @@ def test_single_publish_partition_out_of_range_is_422(harness: Harness) -> None:
     assert harness.produced == []
 
 
+def test_single_publish_partition_past_int32_is_422_before_any_kafka_call(
+    harness: Harness,
+) -> None:
+    response = harness.client.post(SINGLE, json={"value": "x", "partition": 2**31})
+
+    assert response.status_code == 422
+    assert response.json()["field"] == "partition"
+    assert all(admin.list_topics_timeouts == [] for admin in harness.fakes.admins)
+    assert harness.produced == []
+
+
 @pytest.mark.parametrize(
     ("body", "field"),
     [
