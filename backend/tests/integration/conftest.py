@@ -30,7 +30,13 @@ from typing import Any, NamedTuple
 
 import pytest
 from confluent_kafka import Consumer, KafkaException, TopicPartition
-from confluent_kafka.admin import AdminClient, NewTopic
+from confluent_kafka.admin import (
+    AdminClient,
+    NewTopic,
+    ScramCredentialInfo,
+    ScramMechanism,
+    UserScramCredentialUpsertion,
+)
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from fastapi.testclient import TestClient
@@ -44,6 +50,7 @@ from tests.conftest import CertBundle, MemoryKeyring, make_jks
 IMAGE = "apache/kafka:3.9.1"
 READY_TIMEOUT_S = 60
 SASL_USERS = {"admin": "admin-secret", "app": "app-secret"}
+SCRAM_USER, SCRAM_PASSWORD = "scram-app", "scram-secret"  # SCRAM-SHA-512, provisioned at start
 
 BASE_ENV = {
     "KAFKA_NODE_ID": "1",
@@ -170,16 +177,31 @@ class SaslSslBroker(NamedTuple):
     certs: CertBundle
 
 
+def _upsert_scram_user(plain_bootstrap: str) -> None:
+    """Create the SCRAM-SHA-512 user `SCRAM_USER` over the broker's PLAINTEXT listener."""
+    upsertion = UserScramCredentialUpsertion(
+        SCRAM_USER,
+        ScramCredentialInfo(ScramMechanism.SCRAM_SHA_512, 4096),
+        SCRAM_PASSWORD.encode(),
+    )
+    admin = AdminClient({"bootstrap.servers": plain_bootstrap})
+    admin.alter_user_scram_credentials([upsertion])[SCRAM_USER].result(timeout=10)
+
+
 @pytest.fixture(scope="session")
 def sasl_ssl_broker(
     certs: CertBundle, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[SaslSslBroker]:
-    """A broker whose client listener is SASL_SSL with SASL/PLAIN, started once per session.
+    """A broker whose client listener is SASL_SSL with SASL/PLAIN and SCRAM-SHA-512, started once
+    per session.
 
-    Users: admin/admin-secret, app/app-secret. The broker certificate (CN/SAN localhost) is
-    signed by `certs.ca_cert`; inter-broker traffic uses an internal PLAINTEXT listener, which
-    is also advertised (as `localhost:<plain_port>`) so test setup can reach the broker without
-    credentials.
+    PLAIN users: admin/admin-secret, app/app-secret (from the JAAS config). SCRAM-SHA-512 user:
+    `SCRAM_USER`/`SCRAM_PASSWORD`, upserted through the admin API once the broker is up (KRaft
+    keeps SCRAM credentials in the metadata log, so no storage-format step is needed).
+
+    The broker certificate (CN/SAN localhost) is signed by `certs.ca_cert`; inter-broker traffic
+    uses an internal PLAINTEXT listener, which is also advertised (as `localhost:<plain_port>`)
+    so test setup can reach the broker without credentials.
 
     Two deliberate deviations from the obvious setup, both forced by the image's entrypoint:
     - The SASL_SSL listener is *named* EXTERNAL. The entrypoint greps the advertised listeners
@@ -208,8 +230,12 @@ def sasl_ssl_broker(
                 "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:SASL_SSL"
             ),
             "KAFKA_INTER_BROKER_LISTENER_NAME": "PLAINTEXT",
-            "KAFKA_SASL_ENABLED_MECHANISMS": "PLAIN",
+            "KAFKA_SASL_ENABLED_MECHANISMS": "PLAIN,SCRAM-SHA-512",
             "KAFKA_LISTENER_NAME_EXTERNAL_PLAIN_SASL_JAAS_CONFIG": jaas,
+            # listener.name.external.scram-sha-512.sasl.jaas.config (`___` maps to `-`)
+            "KAFKA_LISTENER_NAME_EXTERNAL_SCRAM___SHA___512_SASL_JAAS_CONFIG": (
+                "org.apache.kafka.common.security.scram.ScramLoginModule required;"
+            ),
             "KAFKA_SSL_KEYSTORE_TYPE": "PEM",
             "KAFKA_SSL_KEYSTORE_LOCATION": "/certs/broker.pem",
         },
@@ -220,15 +246,28 @@ def sasl_ssl_broker(
         ca_file = tmp_path_factory.mktemp("sasl-ssl") / "ca.pem"
         ca_file.write_bytes(certs.ca_cert.public_bytes(serialization.Encoding.PEM))
         bootstrap = f"localhost:{sasl_port}"
+        sasl_ssl_conf = {
+            "bootstrap.servers": bootstrap,
+            "security.protocol": "SASL_SSL",
+            "ssl.ca.location": str(ca_file),
+        }
         _wait_ready(
             container,
             {
-                "bootstrap.servers": bootstrap,
-                "security.protocol": "SASL_SSL",
+                **sasl_ssl_conf,
                 "sasl.mechanism": "PLAIN",
                 "sasl.username": "admin",
                 "sasl.password": SASL_USERS["admin"],
-                "ssl.ca.location": str(ca_file),
+            },
+        )
+        _upsert_scram_user(f"localhost:{plain_port}")
+        _wait_ready(  # the credential reaches the SASL_SSL listener through the metadata log
+            container,
+            {
+                **sasl_ssl_conf,
+                "sasl.mechanism": "SCRAM-SHA-512",
+                "sasl.username": SCRAM_USER,
+                "sasl.password": SCRAM_PASSWORD,
             },
         )
         yield SaslSslBroker(bootstrap, f"localhost:{plain_port}", certs)
@@ -252,16 +291,19 @@ def sasl_ssl_body(
     ca_cert: x509.Certificate,
     *,
     name: str = "secure",
+    mechanism: str = "PLAIN",
+    username: str = "app",
     password: str = SASL_USERS["app"],
 ) -> dict[str, Any]:
-    """`POST /api/clusters` body for a SASL_SSL + PLAIN cluster (user `app`, JKS truststore)."""
+    """`POST /api/clusters` body for a SASL_SSL cluster with a JKS truststore; by default
+    SASL/PLAIN as user `app`."""
     return {
         "name": name,
         "env": "stg",
         "bootstrap_servers": bootstrap,
         "security_protocol": "SASL_SSL",
-        "sasl_mechanism": "PLAIN",
-        "sasl_username": "app",
+        "sasl_mechanism": mechanism,
+        "sasl_username": username,
         "sasl_password": password,
         "truststore_base64": base64.b64encode(make_jks([ca_cert], "changeit")).decode(),
         "truststore_password": "changeit",

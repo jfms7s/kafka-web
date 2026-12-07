@@ -1,4 +1,5 @@
-"""Cluster API against real brokers: PLAINTEXT, SASL_SSL (JKS truststore), failure modes."""
+"""Cluster API against real brokers: PLAINTEXT, SASL_SSL (JKS truststore) with PLAIN and
+SCRAM-SHA-512, failure modes."""
 
 import datetime as dt
 import time
@@ -15,7 +16,12 @@ from fastapi.testclient import TestClient
 
 from kafka_web.config.store import ClusterStore
 from tests.conftest import CertBundle
-from tests.integration.conftest import plaintext_body, sasl_ssl_body
+from tests.integration.conftest import (
+    SCRAM_PASSWORD,
+    SCRAM_USER,
+    plaintext_body,
+    sasl_ssl_body,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -88,6 +94,53 @@ def test_sasl_ssl_wrong_password_401(api: TestClient, kafka_sasl_ssl: tuple[str,
     bootstrap, certs = kafka_sasl_ssl
     body = sasl_ssl_body(bootstrap, certs.ca_cert, password="wrong-secret")
     api.post("/api/clusters", json=body)
+
+    response, elapsed = timed(lambda: api.post("/api/clusters/secure/connect"))
+
+    assert response.status_code == 401, response.text
+    assert response.json()["code"] == "authentication_failed"
+    assert "wrong-secret" not in response.text
+    assert elapsed < MAX_FAILURE_S
+    assert api.get("/api/status").json() == {"connections": []}
+
+
+def scram_body(bootstrap: str, ca_cert: x509.Certificate, password: str = SCRAM_PASSWORD):
+    return sasl_ssl_body(
+        bootstrap, ca_cert, mechanism="SCRAM-SHA-512", username=SCRAM_USER, password=password
+    )
+
+
+# `broker` is the SASL_SSL one, so `topic_factory` creates the topic on the broker under test.
+@pytest.mark.parametrize("broker", ["sasl_ssl"], indirect=True)
+def test_scram_sha_512_connect_and_round_trip(
+    api: TestClient, kafka_sasl_ssl: tuple[str, CertBundle], topic_factory: Callable[..., str]
+):
+    bootstrap, certs = kafka_sasl_ssl
+    topic = topic_factory(partitions=1)
+    created = api.post("/api/clusters", json=scram_body(bootstrap, certs.ca_cert))
+    assert created.status_code == 201, created.text
+    assert created.json()["sasl_mechanism"] == "SCRAM-SHA-512"
+
+    response = api.post("/api/clusters/secure/connect")
+    assert response.status_code == 200, response.text
+    assert response.json()["connected"] is True
+
+    published = api.post(
+        f"/api/clusters/secure/topics/{topic}/messages", json={"key": "k1", "value": "via scram"}
+    )
+    assert published.status_code == 200, published.text
+    snapshot = api.get(
+        f"/api/clusters/secure/topics/{topic}/messages",
+        params={"start": "earliest", "count": 10, "timeout": 30},
+    )
+    assert snapshot.status_code == 200, snapshot.text
+    [message] = snapshot.json()["messages"]
+    assert (message["key"]["data"], message["value"]["data"]) == ("k1", "via scram")
+
+
+def test_scram_sha_512_wrong_password_401(api: TestClient, kafka_sasl_ssl: tuple[str, CertBundle]):
+    bootstrap, certs = kafka_sasl_ssl
+    api.post("/api/clusters", json=scram_body(bootstrap, certs.ca_cert, password="wrong-secret"))
 
     response, elapsed = timed(lambda: api.post("/api/clusters/secure/connect"))
 
