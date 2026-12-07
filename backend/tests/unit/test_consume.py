@@ -141,6 +141,7 @@ def test_empty_plan_never_assigns_or_polls() -> None:
 
     assert result == []
     assert h.consumer.assigned is None
+    assert "poll" not in h.consumer.calls
     assert "consume" not in h.consumer.calls
     assert h.consumer.closed
 
