@@ -131,7 +131,9 @@ def test_jks_loading_never_imports_twofish(certs, tmp_path, jceks, password):
     )
 
     assert result.returncode == 0, (
-        "twofish was imported" if result.returncode == 3 else result.stderr
+        "twofish was imported"
+        if result.returncode == 3
+        else f"exit {result.returncode}: {result.stderr}"
     )
 
 

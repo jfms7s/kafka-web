@@ -2,7 +2,8 @@
 name = "kafka-web"
 version = "0.2.0"
 description = "Local web UI for Apache Kafka"
-# The unit suite passed on Python 3.13.17 on 2026-12-07; .python-version stays on 3.12.
+# The unit suite passed on Python 3.13.17 on 2026-12-07 (integration tests not run there);
+# CI covers 3.12 only, and .python-version stays on 3.12.
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "confluent-kafka>=2.6",
