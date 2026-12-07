@@ -32,6 +32,10 @@ export function useWriteGuard(cluster: string, readOnlyReason: string): WriteGua
       reason: `Could not load the cluster: ${error.message}`,
     }
   }
-  if (data.read_only) return { allowed: false, loading: false, failed: false, reason: readOnlyReason }
+  // Fail closed: only a cluster that says it is not read-only is writable, so a missing or
+  // malformed flag blocks writes rather than allowing them.
+  if (data.read_only !== false) {
+    return { allowed: false, loading: false, failed: false, reason: readOnlyReason }
+  }
   return { allowed: true, loading: false, failed: false, reason: null }
 }
