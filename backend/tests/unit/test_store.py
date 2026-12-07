@@ -1,4 +1,5 @@
 import base64
+import errno
 import stat
 from pathlib import Path
 
@@ -857,3 +858,44 @@ def test_config_dir_owned_by_someone_else_is_config_file_invalid(
     assert str(root) in exc.value.message
     assert "KAFKA_WEB_CONFIG_DIR" in exc.value.message
     assert not (root / "clusters.yaml").exists()
+
+
+def test_config_dir_that_cannot_be_created_says_so(store: ClusterStore, root: Path, monkeypatch):
+    # The parent is not writable: mkdir fails, and the message must not blame the 0700 chmod.
+    def parent_not_writable(self, mode=0o777, parents=False, exist_ok=False):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "mkdir", parent_not_writable)
+
+    with pytest.raises(ConfigFileInvalid) as exc:
+        store.create(plaintext())
+
+    assert exc.value.code == "config_file_invalid"
+    assert str(root) in exc.value.message
+    assert "cannot be created" in exc.value.message
+    assert "permission denied" in exc.value.message
+    assert "0700" not in exc.value.message
+    assert "KAFKA_WEB_CONFIG_DIR" in exc.value.message
+
+
+@pytest.mark.parametrize("failing_call", ["mkdir", "chmod"])
+def test_config_dir_on_a_read_only_filesystem_is_config_file_invalid(
+    store: ClusterStore, root: Path, monkeypatch, failing_call: str
+):
+    root.mkdir()
+    real = getattr(Path, failing_call)
+
+    def read_only(self, *args, **kw):
+        if self == root:
+            raise OSError(errno.EROFS, "Read-only file system", str(self))
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(Path, failing_call, read_only)
+
+    with pytest.raises(ConfigFileInvalid) as exc:
+        store.create(plaintext())
+
+    assert exc.value.code == "config_file_invalid"
+    assert str(root) in exc.value.message
+    assert "read-only file system" in exc.value.message
+    assert "KAFKA_WEB_CONFIG_DIR" in exc.value.message

@@ -9,6 +9,7 @@ Layout under the config dir (directories 0700, files 0600, all writes atomic):
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import tempfile
 import threading
@@ -100,17 +101,34 @@ def _read_for_restore(path: Path, label: str) -> bytes | None:
         ) from None
 
 
+def _unusable_dir(path: Path, problem: str, exc: OSError) -> ConfigFileInvalid | None:
+    """ConfigFileInvalid for a config dir the user must change, or None for any other error."""
+    if isinstance(exc, PermissionError):
+        reason = "permission denied"
+    elif exc.errno == errno.EROFS:
+        reason = "read-only file system"
+    else:
+        return None
+    # The path is the user's own config location, not a secret.
+    return ConfigFileInvalid(
+        f"Config directory {path} {problem}: {reason}. "
+        "Use a writable directory you own, e.g. by setting KAFKA_WEB_CONFIG_DIR"
+    )
+
+
 def _ensure_private_dir(path: Path) -> None:
     try:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as exc:  # typically a parent directory that is not writable
+        if (error := _unusable_dir(path, "cannot be created", exc)) is not None:
+            raise error from None
+        raise
+    try:
         path.chmod(0o700)  # mkdir's mode is masked by umask and ignored for pre-existing dirs
-    except PermissionError:
-        # Typically a KAFKA_WEB_CONFIG_DIR owned by another user. The path is the user's own
-        # config location, not a secret.
-        raise ConfigFileInvalid(
-            f"Config directory {path} cannot be made private (0700): permission denied. "
-            "Use a directory you own, e.g. by setting KAFKA_WEB_CONFIG_DIR"
-        ) from None
+    except OSError as exc:  # typically a KAFKA_WEB_CONFIG_DIR owned by another user
+        if (error := _unusable_dir(path, "cannot be made private (0700)", exc)) is not None:
+            raise error from None
+        raise
 
 
 class ClusterStore:
