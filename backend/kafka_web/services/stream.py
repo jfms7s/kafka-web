@@ -4,10 +4,11 @@ A `latest` tail drops the oldest messages under pressure. A replay (`offset`, `t
 drops: when the queue is full the worker holds the one message it has already polled and stops
 polling (no `pause()`: that discards librdkafka's prefetch and refetches after a ~0.5-1 s idle
 gap), so librdkafka's bounded prefetch fills and it stops fetching by itself. The replay thus
-runs at the rate the browser takes messages, with at most the queue, one held message and the
-prefetch (`STREAM_QUEUED_MAX_KBYTES`) in memory. Errors reach `error_cb` only while
-polling, so one that arrives while the queue is full is seen once the browser makes room; a stop
-is not delayed.
+runs at the rate the browser takes messages, with at most the queue, one held message and
+librdkafka's prefetch in memory: 8 MiB (`STREAM_QUEUED_MAX_KBYTES`) or 100,000 messages,
+whichever comes first, which for tiny messages can still mean tens of MiB of overhead. Errors
+reach `error_cb` only while polling, so one that arrives while the queue is full is seen once the
+browser makes room; a stop is not delayed.
 
 The worker owns a throwaway-group consumer (same footprint rules as snapshot reads: `assign()`
 only, never subscribe or commit) and polls until its stop event is set, queueing raw messages.

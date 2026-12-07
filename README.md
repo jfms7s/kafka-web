@@ -124,7 +124,8 @@ from the keyring, is shown as *unusable* with the reason.
   under pressure and tells the client how many. A replay (`offset` or `timestamp` start) drops
   nothing: while the queue is full the worker stops polling (it holds the one message it already
   has) until the browser has made room, and librdkafka's bounded prefetch then stops fetching, so
-  a replay runs at the pace the browser takes messages, with a few thousand messages read ahead.
+  a replay runs at the pace the browser takes messages. librdkafka reads ahead up to 8 MiB or
+  100,000 messages, whichever comes first (with very small messages that can be tens of MiB).
   A stalled browser means a stalled replay: a broker failure is only noticed once polling
   resumes (a stop is honoured at once). If all brokers become unreachable the stream ends with an
   error frame instead of hanging.

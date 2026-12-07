@@ -202,7 +202,12 @@ def test_snapshot_and_stream_consumer_configs_bound_the_prefetch_queue():
     stream = stream_consumer_config(
         {**base, "queued.max.messages.kbytes": "999999"}, error_cb=_on_error
     )
-    assert stream["queued.max.messages.kbytes"] == "8192"  # forced over `extra`
+    assert stream["queued.max.messages.kbytes"] == "8192"  # a larger `extra` value is capped
+    smaller = {**base, "queued.max.messages.kbytes": "1024"}
+    assert (
+        stream_consumer_config(smaller, error_cb=_on_error)["queued.max.messages.kbytes"] == "1024"
+    )
+    assert snapshot_consumer_config(smaller, count=10)["queued.max.messages.kbytes"] == "1024"
     assert stream["queued.min.messages"] == "7"  # only the user's own setting
     assert stream["enable.partition.eof"] == "false"
     assert stream["error_cb"] is _on_error
