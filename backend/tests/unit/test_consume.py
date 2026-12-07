@@ -58,7 +58,7 @@ def test_stops_at_count() -> None:
     result = h.run(start="earliest", count=3)
 
     assert [m.offset for m in result] == [0, 1, 2]
-    assert h.consumer.poll_timeouts.__len__() == 3
+    assert h.consumer.batch_sizes == [3]  # the batch is capped at what `count` still allows
 
 
 def test_stops_at_deadline_on_an_idle_topic() -> None:
@@ -86,7 +86,7 @@ def test_returns_early_when_every_partition_reached_its_end() -> None:
     result = h.run(start="earliest", count=100, timeout=60)
 
     assert len(result) == 3
-    assert len(h.consumer.poll_timeouts) == 3  # no idle polling after the last message
+    assert len(h.consumer.poll_timeouts) == 1  # one batch took all three; no idle wait after
     assert h.clock.now < 1001
 
 
@@ -141,7 +141,7 @@ def test_empty_plan_never_assigns_or_polls() -> None:
 
     assert result == []
     assert h.consumer.assigned is None
-    assert "poll" not in h.consumer.calls
+    assert "consume" not in h.consumer.calls
     assert h.consumer.closed
 
 
@@ -470,3 +470,69 @@ def test_snapshot_consumer_never_auto_creates_topics_whatever_the_client_config(
         clock=h.clock,
     )
     assert h.consumer.conf["allow.auto.create.topics"] == "false"
+
+
+def test_a_batch_is_consumed_per_call_not_one_message_per_call() -> None:
+    h = Harness(marks={0: (0, 1200)}, script=msgs(0, 0, 1200))
+
+    result = h.run(start="earliest", count=1200, timeout=60)
+
+    assert len(result) == 1200
+    assert h.consumer.batch_sizes == [500, 500, 200]
+    assert [m.offset for m in result] == list(range(1200))
+
+
+def test_the_cap_holds_across_batches() -> None:
+    h = Harness(marks={0: (0, 5000)}, script=msgs(0, 0, 5000))
+
+    result = h.run(start="earliest", count=620, timeout=60)
+
+    assert [m.offset for m in result] == list(range(620))
+    assert h.consumer.batch_sizes == [500, 120]
+
+
+def test_latest_reads_whole_ranges_in_batches_and_trims() -> None:
+    h = Harness(marks={0: (0, 700)}, script=msgs(0, 0, 700))
+
+    result = h.run(start="latest", count=600, timeout=60)
+
+    assert [m.offset for m in result] == list(range(100, 700))
+    assert h.consumer.batch_sizes == [500, 500]
+
+
+def test_eof_and_messages_inside_one_batch_are_handled_in_order() -> None:
+    h = Harness(marks={0: (0, 10), 1: (0, 1)}, script=[*msgs(0, 0, 2), eof(0, 2), *msgs(1, 0, 1)])
+
+    result = h.run(start="earliest", count=100, timeout=60)
+
+    assert [(m.partition, m.offset) for m in result] == [(0, 0), (1, 0), (0, 1)]  # by timestamp
+    assert len(h.consumer.poll_timeouts) == 1
+
+
+def test_an_error_inside_a_batch_raises_and_closes() -> None:
+    err = FakeMessage(error=KafkaError(KafkaError.UNKNOWN_TOPIC_OR_PART))
+    h = Harness(marks={0: (0, 5)}, script=[*msgs(0, 0, 2), err, *msgs(0, 3, 5)])
+
+    with pytest.raises(NotFound):
+        h.run(start="earliest")
+
+    assert h.consumer.closed
+
+
+def test_the_deadline_still_ends_a_partial_batch() -> None:
+    h = Harness(marks={0: (0, 50)}, script=msgs(0, 0, 3))
+
+    result = h.run(start="earliest", count=100, timeout=2)
+
+    assert [m.offset for m in result] == [0, 1, 2]
+    assert max(h.consumer.poll_timeouts) <= 0.5
+    assert h.clock.now == pytest.approx(1002.0)
+
+
+def test_snapshot_consumer_bounds_the_prefetch_queue() -> None:
+    h = Harness(marks={0: (0, 1)}, script=msgs(0, 0, 1))
+
+    h.run(start="earliest", count=5000)
+
+    assert h.consumer.conf["queued.min.messages"] == "5000"
+    assert h.consumer.conf["queued.max.messages.kbytes"] == "4096"

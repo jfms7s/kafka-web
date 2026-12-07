@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { applyFieldError } from '../api/fieldErrors'
 import type { FieldErrors } from '../api/fieldErrors'
@@ -49,11 +49,19 @@ function toQuery(form: Form): SnapshotQuery {
   return { ...query, ...position }
 }
 
-function matches(message: MessageView, needle: string): boolean {
-  return (
-    decodedText(message.key).toLowerCase().includes(needle) ||
-    decodedText(message.value).toLowerCase().includes(needle)
-  )
+/** A message with its key and value lowercased once, so filtering doesn't redo it per keystroke. */
+interface Searchable {
+  message: MessageView
+  key: string
+  value: string
+}
+
+function toSearchable(message: MessageView): Searchable {
+  return {
+    message,
+    key: decodedText(message.key).toLowerCase(),
+    value: decodedText(message.value).toLowerCase(),
+  }
 }
 
 export function MessagesTab({ cluster, topic }: { cluster: string; topic: string }) {
@@ -73,10 +81,17 @@ export function MessagesTab({ cluster, topic }: { cluster: string; topic: string
     setForm((current) => ({ ...current, [key]: value }))
 
   const loaded = snapshot.data
-  const needle = filter.trim().toLowerCase()
+  const searchable = useMemo(() => loaded?.map(toSearchable), [loaded])
+  // Deferred: typing stays responsive while a large result is filtered.
+  const needle = useDeferredValue(filter.trim().toLowerCase())
   const shown = useMemo(
-    () => (loaded && needle ? loaded.filter((m) => matches(m, needle)) : loaded),
-    [loaded, needle],
+    () =>
+      searchable && needle
+        ? searchable
+            .filter((s) => s.key.includes(needle) || s.value.includes(needle))
+            .map((s) => s.message)
+        : loaded,
+    [loaded, searchable, needle],
   )
 
   const missing = missingStartInput(form)

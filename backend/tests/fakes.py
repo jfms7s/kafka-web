@@ -266,6 +266,7 @@ class FakeConsumer:
         self.tick = tick
         self.assigned: list[tuple[int, int]] | None = None
         self.poll_timeouts: list[float] = []
+        self.batch_sizes: list[int] = []
         self.metadata_timeouts: list[float | None] = []
         self.closed = False
         self.calls: list[str] = []
@@ -318,6 +319,32 @@ class FakeConsumer:
             raise item
         self.clock.now += timeout if item is None else self.tick
         return item
+
+    def consume(self, num_messages: int = 1, timeout: float = -1):
+        """A batch of up to `num_messages` scripted items, like librdkafka's `consume`.
+
+        Takes items until the batch is full or the script idles (`None` or exhausted: then the
+        call waits its whole `timeout` if nothing was ready). An exception item is raised only when
+        it is first in the batch; otherwise the messages before it are returned and it is raised by
+        the next call.
+        """
+        self.calls.append("consume")
+        self.poll_timeouts.append(timeout)
+        self.batch_sizes.append(num_messages)
+        batch: list[Any] = []
+        while len(batch) < num_messages and self.script and self.script[0] is not None:
+            if isinstance(self.script[0], BaseException):
+                if batch:
+                    break
+                raise self.script.pop(0)
+            batch.append(self.script.pop(0))
+        if batch:
+            self.clock.now += self.tick * len(batch)
+        else:
+            if self.script:  # an idle marker
+                self.script.pop(0)
+            self.clock.now += timeout
+        return batch
 
     def subscribe(self, *args: Any, **kwargs: Any) -> None:
         raise AssertionError("a browsing consumer must never subscribe")
