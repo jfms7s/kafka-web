@@ -24,7 +24,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from pydantic import ValidationError
 
 from kafka_web.api.security import request_is_same_origin
-from kafka_web.errors import AppError, BrokerError, ValidationFailed
+from kafka_web.errors import AppError, BrokerError, validation_failed_from
 from kafka_web.kafka.registry import ConnectionRegistry
 from kafka_web.services.consume import validate_start
 from kafka_web.services.decode import to_message_view
@@ -92,9 +92,8 @@ def _parse(
     try:
         params = StreamParams.model_validate(raw)
     except ValidationError as exc:  # the message never echoes the input
-        first = exc.errors()[0]
-        field = ".".join(str(part) for part in first["loc"]) or None
-        raise ValidationFailed(f"{field}: {first['msg']}", field=field) from None
+        errors = exc.errors(include_url=False, include_input=False, include_context=False)
+        raise validation_failed_from(errors) from None
     validate_start(params)
     return params
 

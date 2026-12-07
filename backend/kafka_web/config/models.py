@@ -21,7 +21,7 @@ from pydantic import (
     model_validator,
 )
 
-from kafka_web.errors import ValidationFailed
+from kafka_web.errors import ValidationFailed, validation_failed_from
 
 SecurityProtocol = Literal["PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL"]
 SaslMechanism = Literal["PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"]
@@ -73,15 +73,12 @@ _NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 
 
 def to_validation_failed(exc: ValidationError) -> ValidationFailed:
-    """Map a pydantic `ValidationError` onto the first failing field.
+    """Map a pydantic `ValidationError` onto the first failing top-level field.
 
-    The message deliberately omits the offending input value (it may be a secret) and the
-    original exception is not chained (its repr embeds the input).
+    The original exception is not chained by callers (its repr embeds the input).
     """
-    first = exc.errors(include_url=False, include_input=False, include_context=False)[0]
-    field = str(first["loc"][0]) if first["loc"] else None
-    message = f"{field}: {first['msg']}" if field else first["msg"]
-    return ValidationFailed(message, field=field)
+    errors = exc.errors(include_url=False, include_input=False, include_context=False)
+    return validation_failed_from(errors, first_segment_only=True)
 
 
 class ClusterBase(BaseModel):

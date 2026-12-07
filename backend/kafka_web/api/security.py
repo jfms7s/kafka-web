@@ -16,8 +16,9 @@ so no other page can embed the UI and clickjack its one-click actions (connect, 
 from urllib.parse import SplitResult, urlsplit
 
 from starlette.datastructures import Headers, MutableHeaders
-from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from kafka_web.errors import Forbidden, error_response
 
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 UNSAFE_METHODS = frozenset({"POST", "PUT", "DELETE", "PATCH"})
@@ -82,12 +83,10 @@ class LocalOriginMiddleware:
             and scope["method"] in UNSAFE_METHODS
             and not request_is_same_origin(scope)
         ):
-            response = JSONResponse(
-                status_code=403,
-                content={
-                    "code": "forbidden_origin",
-                    "message": "Write requests from other origins are not allowed",
-                },
+            response = error_response(
+                Forbidden(
+                    "Write requests from other origins are not allowed", code="forbidden_origin"
+                )
             )
             await response(scope, receive, send)
             return
