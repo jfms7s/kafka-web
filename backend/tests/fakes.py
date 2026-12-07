@@ -3,6 +3,7 @@
 import queue
 import threading
 import time
+from concurrent.futures import Future
 from types import SimpleNamespace
 from typing import Any
 
@@ -454,10 +455,25 @@ class DeliveringProducer:
         return len([1 for index, _ in self._queue if index not in self.late])
 
 
-def _done(result: Any = None, error: BaseException | None = None):
-    from concurrent.futures import Future
+class _RecordingFuture(Future):
+    """A future that appends the timeout of every `result` call to `seen`."""
 
-    future: Future = Future()
+    def __init__(self, seen: list[float | None]):
+        super().__init__()
+        self._seen = seen
+
+    def result(self, timeout: float | None = None):
+        self._seen.append(timeout)
+        return super().result(timeout)
+
+
+def _done(
+    result: Any = None,
+    error: BaseException | None = None,
+    *,
+    seen: list[float | None] | None = None,
+):
+    future: Future = Future() if seen is None else _RecordingFuture(seen)
     if error is not None:
         future.set_exception(error)
     else:
@@ -517,7 +533,8 @@ class FakeGroupAdmin:
 
     `descriptions` maps group → ConsumerGroupDescription (or an exception to fail with);
     `committed` maps group → {(topic, partition): offset}; `latest` / `earliest` / `by_time` map
-    (topic, partition) → offset (`by_time` also takes a `{partition: offset}` per timestamp).
+    (topic, partition) → offset. `by_time` answers whatever timestamp is asked; `spec_calls`
+    records each lookup as (topic, partition, spec kind, timestamp or None) so tests can check it.
     A group missing from `descriptions` describes as DEAD, like a classic broker answers.
     """
 
@@ -552,9 +569,13 @@ class FakeGroupAdmin:
         self.list_offsets_errors: dict[tuple[str, int], BaseException] = {}
         self.alter_calls: list[tuple[str, list[tuple[str, int, int]]]] = []
         self.delete_calls: list[list[str]] = []
-        self.spec_calls: list[tuple[str, int, str]] = []
+        self.spec_calls: list[tuple[str, int, str, int | None]] = []
         self.kwargs_seen: list[dict[str, Any]] = []
         self.list_topics_calls: list[dict[str, Any]] = []
+        self.result_timeouts: list[float | None] = []  # every `future.result(timeout=...)`
+
+    def _future(self, result: Any = None, error: BaseException | None = None):
+        return _done(result, error, seen=self.result_timeouts)
 
     def poll(self, timeout: float | None = None) -> int:
         return 0
@@ -575,20 +596,20 @@ class FakeGroupAdmin:
         from confluent_kafka.admin import ListConsumerGroupsResult
 
         self.kwargs_seen.append(kwargs)
-        return _done(ListConsumerGroupsResult(self.listings, self.list_errors))
+        return self._future(ListConsumerGroupsResult(self.listings, self.list_errors))
 
     def describe_consumer_groups(self, group_ids: list[str], **kwargs: Any):
         self.kwargs_seen.append(kwargs)
         self.describe_calls += 1
         if self.describe_failures:
-            return {g: _done(error=self.describe_failures.pop(0)) for g in group_ids}
+            return {g: self._future(error=self.describe_failures.pop(0)) for g in group_ids}
         out = {}
         for group in group_ids:
             found = self.descriptions.get(group)
             if isinstance(found, BaseException):
-                out[group] = _done(error=found)
+                out[group] = self._future(error=found)
             else:
-                out[group] = _done(found or group_description(group, "DEAD"))
+                out[group] = self._future(found or group_description(group, "DEAD"))
         return out
 
     def list_consumer_group_offsets(self, requests: list, **kwargs: Any):
@@ -597,12 +618,14 @@ class FakeGroupAdmin:
         self.kwargs_seen.append(kwargs)
         if self.list_offset_failures:
             failure = self.list_offset_failures.pop(0)
-            return {r.group_id: _done(error=failure) for r in requests}
+            return {r.group_id: self._future(error=failure) for r in requests}
         out = {}
         for request in requests:
             committed = self.committed.get(request.group_id, {})
             tps = [TopicPartition(t, p, o) for (t, p), o in sorted(committed.items())]
-            out[request.group_id] = _done(ConsumerGroupTopicPartitions(request.group_id, tps))
+            out[request.group_id] = self._future(
+                ConsumerGroupTopicPartitions(request.group_id, tps)
+            )
         return out
 
     def alter_consumer_group_offsets(self, requests: list, **kwargs: Any):
@@ -616,10 +639,10 @@ class FakeGroupAdmin:
                 )
             )
             if self.alter_failures:
-                out[request.group_id] = _done(error=self.alter_failures.pop(0))
+                out[request.group_id] = self._future(error=self.alter_failures.pop(0))
                 continue
             if self.alter_error is not None:
-                out[request.group_id] = _done(error=self.alter_error)
+                out[request.group_id] = self._future(error=self.alter_error)
                 continue
             tps = [
                 SimpleNamespace(
@@ -636,7 +659,7 @@ class FakeGroupAdmin:
                         tp.offset
                     )
                 self.descriptions.setdefault(request.group_id, group_description(request.group_id))
-            out[request.group_id] = _done(
+            out[request.group_id] = self._future(
                 SimpleNamespace(group_id=request.group_id, topic_partitions=tps)
             )
         return out
@@ -645,8 +668,8 @@ class FakeGroupAdmin:
         self.kwargs_seen.append(kwargs)
         self.delete_calls.append(list(group_ids))
         if self.delete_error is not None:
-            return {g: _done(error=self.delete_error) for g in group_ids}
-        return {g: _done(None) for g in group_ids}
+            return {g: self._future(error=self.delete_error) for g in group_ids}
+        return {g: self._future(None) for g in group_ids}
 
     def list_offsets(self, specs: dict, **kwargs: Any):
         from confluent_kafka.admin import ListOffsetsResultInfo
@@ -656,14 +679,14 @@ class FakeGroupAdmin:
         for tp, spec in specs.items():
             key = (tp.topic, tp.partition)
             kind = type(spec).__name__
-            self.spec_calls.append((tp.topic, tp.partition, kind))
+            self.spec_calls.append((tp.topic, tp.partition, kind, getattr(spec, "timestamp", None)))
             if key in self.list_offsets_errors:
-                out[tp] = _done(error=self.list_offsets_errors[key])
+                out[tp] = self._future(error=self.list_offsets_errors[key])
                 continue
             table = {
                 "LatestSpec": self.latest,
                 "EarliestSpec": self.earliest,
                 "TimestampSpec": self.by_time,
             }[kind]
-            out[tp] = _done(ListOffsetsResultInfo(table.get(key, -1), -1, -1))
+            out[tp] = self._future(ListOffsetsResultInfo(table.get(key, -1), -1, -1))
         return out

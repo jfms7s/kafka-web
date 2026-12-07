@@ -145,6 +145,25 @@ def test_describe_uncommitted_partition_has_no_committed_offset_or_lag() -> None
     assert describe_group(admin, "g").offsets == [OffsetView("orders", 0, None, 9, None)]
 
 
+def test_describe_empty_partition_has_end_zero_and_lag_zero() -> None:
+    admin = FakeGroupAdmin(
+        descriptions={"g": group_description("g")},
+        committed={"g": {("orders", 0): 0}},
+        latest={("orders", 0): 0},
+    )
+
+    assert describe_group(admin, "g").offsets == [OffsetView("orders", 0, 0, end=0, lag=0)]
+
+
+def test_describe_negative_end_offset_is_unknown() -> None:
+    admin = FakeGroupAdmin(
+        descriptions={"g": group_description("g")},
+        committed={"g": {("orders", 0): 3}},  # no latest known → the broker answers -1
+    )
+
+    assert describe_group(admin, "g").offsets == [OffsetView("orders", 0, 3, end=None, lag=None)]
+
+
 def test_describe_other_end_offset_failures_are_not_swallowed() -> None:
     admin = FakeGroupAdmin(
         descriptions={"g": group_description("g")},
@@ -221,6 +240,43 @@ def test_resolve_targets_timestamp_minus_one_falls_back_to_latest() -> None:
     targets = resolve_targets(admin, "orders", "timestamp", 1_700_000_000_000)
 
     assert [(tp.partition, tp.offset) for tp in targets] == [(0, 3), (1, 8)]
+
+
+def test_resolve_targets_asks_the_broker_for_the_requested_timestamp() -> None:
+    admin = FakeGroupAdmin(
+        topics={"orders": 2},
+        by_time={("orders", 0): 3},  # partition 1 falls back to latest, asked without a timestamp
+        latest={("orders", 0): 10, ("orders", 1): 8},
+    )
+
+    resolve_targets(admin, "orders", "timestamp", 1_700_000_000_000)
+
+    assert admin.spec_calls == [
+        ("orders", 0, "TimestampSpec", 1_700_000_000_000),
+        ("orders", 1, "TimestampSpec", 1_700_000_000_000),
+        ("orders", 1, "LatestSpec", None),
+    ]
+
+
+def test_resolve_targets_timestamp_before_the_first_message_resolves_to_offset_zero() -> None:
+    # Offset 0 is a real answer (the timestamp is before the first message), not "past the end".
+    admin = FakeGroupAdmin(
+        topics={"orders": 2},
+        by_time={("orders", 0): 0, ("orders", 1): 4},
+        latest={("orders", 0): 10, ("orders", 1): 8},
+    )
+
+    targets = resolve_targets(admin, "orders", "timestamp", 1_700_000_000_000)
+
+    assert [(tp.partition, tp.offset) for tp in targets] == [(0, 0), (1, 4)]
+
+
+def test_resolve_targets_accepts_timestamp_zero() -> None:
+    admin = FakeGroupAdmin(topics={"orders": 1}, by_time={("orders", 0): 0})
+
+    targets = resolve_targets(admin, "orders", "timestamp", 0)
+
+    assert [(tp.partition, tp.offset) for tp in targets] == [(0, 0)]
 
 
 def test_resolve_targets_timestamp_requires_a_non_negative_timestamp() -> None:
@@ -482,6 +538,39 @@ def test_simple_strategies_can_target_a_subset() -> None:
     assert admin.alter_calls == [("g", [("orders", 0, 100), ("orders", 2, 0)])]
 
 
+def test_shift_by_from_a_committed_offset_of_zero() -> None:
+    admin = precise_admin(committed={"g": {("orders", 1): 0}})
+
+    targets = preview_reset(admin, "g", "orders", "shift_by", None, partitions=[1], shift=1)
+
+    assert targets == [ResetTarget("orders", 1, current=0, target=1, clamped=False)]
+
+
+def test_shift_by_ignores_the_groups_commits_on_other_topics() -> None:
+    # "payments" sorts after "orders", so a leaked commit would overwrite partition 0's.
+    admin = precise_admin(committed={"g": {("orders", 0): 500, ("payments", 0): 3}})
+
+    targets = preview_reset(admin, "g", "orders", "shift_by", None, partitions=[0], shift=1)
+
+    assert targets == [ResetTarget("orders", 0, current=500, target=501, clamped=False)]
+
+
+def test_offsets_only_choose_the_partitions_of_a_to_offset_reset() -> None:
+    admin = precise_admin()
+
+    targets = preview_reset(admin, "g", "orders", "earliest", None, partitions=[0], offsets={1: 45})
+
+    assert targets == [ResetTarget("orders", 0, current=500, target=100, clamped=False)]
+
+
+def test_reset_accepts_timestamp_zero() -> None:
+    admin = precise_admin(by_time={("orders", 0): 0})
+
+    targets = preview_reset(admin, "g", "orders", "timestamp", 0, partitions=[0])
+
+    assert targets == [ResetTarget("orders", 0, current=500, target=0, clamped=False)]
+
+
 def test_preview_of_an_active_group_is_409() -> None:
     admin = precise_admin(descriptions={"g": group_description("g", "STABLE")})
 
@@ -638,6 +727,57 @@ def test_every_admin_call_carries_the_request_timeout() -> None:
 
     assert admin.kwargs_seen
     assert all(kw == {"request_timeout": 10.0} for kw in admin.kwargs_seen)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda admin: list_groups(admin, timeout=3.0), id="list_groups"),
+        pytest.param(lambda admin: describe_group(admin, "g", timeout=3.0), id="describe_group"),
+        pytest.param(
+            lambda admin: preview_reset(admin, "g", "orders", "earliest", None, timeout=3.0),
+            id="preview_reset-earliest",
+        ),
+        pytest.param(
+            lambda admin: preview_reset(admin, "g", "orders", "timestamp", 5, timeout=3.0),
+            id="preview_reset-timestamp",
+        ),
+        pytest.param(
+            lambda admin: preview_reset(
+                admin, "g", "orders", "to_offset", None, timeout=3.0, offsets={1: 45}
+            ),
+            id="preview_reset-to_offset",
+        ),
+        pytest.param(
+            lambda admin: preview_reset(
+                admin, "g", "orders", "shift_by", None, timeout=3.0, shift=1
+            ),
+            id="preview_reset-shift_by",
+        ),
+        pytest.param(
+            lambda admin: reset_offsets(admin, "g", "orders", "latest", None, timeout=3.0),
+            id="reset_offsets-latest",
+        ),
+        pytest.param(
+            lambda admin: create_group(admin, "fresh", "orders", "earliest", timeout=3.0),
+            id="create_group",
+        ),
+        pytest.param(lambda admin: delete_group(admin, "g", timeout=3.0), id="delete_group"),
+    ],
+)
+def test_service_call_passes_the_callers_timeout_everywhere(call) -> None:
+    # Without a timeout a dead broker would block the request thread instead of failing.
+    admin = precise_admin(
+        listings=[group_listing("g")],
+        by_time={("orders", 0): 3},  # partition 1 falls back to latest
+    )
+
+    call(admin)
+
+    assert admin.kwargs_seen and admin.result_timeouts
+    assert all(kw == {"request_timeout": 3.0} for kw in admin.kwargs_seen)
+    assert all(c["timeout"] == 3.0 for c in admin.list_topics_calls)
+    assert all(timeout == 3.0 for timeout in admin.result_timeouts)
 
 
 # --- coordinator flux --------------------------------------------------------------------------

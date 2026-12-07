@@ -372,6 +372,16 @@ def test_update_rename_rejected(store: ClusterStore):
     assert [c.name for c in store.list()] == ["old"]
 
 
+def test_update_changes_only_the_named_cluster(store: ClusterStore):
+    store.create(plaintext("a"))
+    other = store.create(plaintext("b"))
+
+    store.update("a", plaintext("a", region="us-east-1"))
+
+    assert [(c.name, c.region) for c in store.list()] == [("a", "us-east-1"), ("b", None)]
+    assert store.get("b") == other
+
+
 def test_update_missing_not_found(store: ClusterStore):
     with pytest.raises(NotFound) as exc:
         store.update("ghost", plaintext("ghost"))

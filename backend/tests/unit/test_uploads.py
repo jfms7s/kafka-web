@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from kafka_web.api.uploads import read_upload
+from kafka_web.api.uploads import MAX_FORM_OVERHEAD, read_upload
 from kafka_web.errors import AppError, PayloadTooLarge, ValidationFailed
 
 BOUNDARY = "xBOUNDARYx"
@@ -93,6 +93,27 @@ def test_a_file_of_exactly_the_limit_is_accepted() -> None:
 def test_a_huge_non_file_field_is_refused_too() -> None:
     with pytest.raises(PayloadTooLarge):
         run(field("confirm", "y" * 200_000) + END, max_file_bytes=100)
+
+
+def small_fields(total: int, size: int = 60_000) -> bytes:
+    """Text fields, each under its own 64 KiB limit, whose values add up to `total` bytes."""
+    sizes = [size] * (total // size) + ([total % size] if total % size else [])
+    return b"".join(field(f"f{i}", "y" * n) for i, n in enumerate(sizes))
+
+
+def test_many_small_fields_are_capped_by_the_total_body_limit() -> None:
+    cap = 100 + MAX_FORM_OVERHEAD  # max_file_bytes + MAX_FORM_OVERHEAD
+
+    with pytest.raises(PayloadTooLarge):
+        run(small_fields(cap + 1) + END, max_file_bytes=100, chunk_size=1000)
+
+
+def test_part_data_of_exactly_the_total_limit_is_accepted() -> None:
+    cap = 100 + MAX_FORM_OVERHEAD
+
+    upload, _ = run(small_fields(cap) + END, max_file_bytes=100, chunk_size=1000)
+
+    assert sum(len(v) for v in upload.fields.values()) == cap
 
 
 def test_the_file_start_hook_sees_the_fields_before_the_file_body_is_read() -> None:
