@@ -178,6 +178,37 @@ def test_create_validates_the_body(harness: Harness, body: dict[str, Any]) -> No
     assert harness.admin.alter_calls == []
 
 
+@pytest.mark.parametrize("group_id", ["a/b", "/", ".", ".."])
+def test_create_refuses_a_group_id_the_routes_cannot_address(
+    harness: Harness, group_id: str
+) -> None:
+    # The detail, reset and delete routes take the id as one path segment, so kafka-web could
+    # never open or delete such a group again.
+    response = create(harness, group_id=group_id)
+
+    assert response.status_code == 422
+    assert response.json()["field"] == "group_id"
+    assert harness.admin.alter_calls == []
+
+
+@pytest.mark.parametrize("group_id", ["   ", "\t", " x", "x ", "x\n"])
+def test_create_refuses_blank_or_padded_group_ids(harness: Harness, group_id: str) -> None:
+    # The UI trims and refuses blank ids; the API agrees instead of creating them.
+    response = create(harness, group_id=group_id)
+
+    assert response.status_code == 422
+    assert response.json()["field"] == "group_id"
+    assert harness.admin.alter_calls == []
+
+
+@pytest.mark.parametrize("group_id", ["team-a.b_c", "...", ".hidden", "a..b", "billing #1"])
+def test_create_accepts_dots_inside_a_group_id(harness: Harness, group_id: str) -> None:
+    response = create(harness, group_id=group_id)
+
+    assert response.status_code == 201
+    assert harness.admin.alter_calls[0][0] == group_id
+
+
 # --- reset -------------------------------------------------------------------------------------
 
 

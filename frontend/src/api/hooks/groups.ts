@@ -34,17 +34,32 @@ export const useGroup = (cluster: string, group: string) =>
       ),
   })
 
-/** Group writes refresh the list and the detail however they end: the broker may have changed. */
+/**
+ * Group writes refresh the list and the detail however they end: the broker may have changed.
+ * `deletes` names the group a successful write removed: its detail is only marked stale, as a
+ * refetch would answer 404 and show an error before the view navigates away (the caller's
+ * `onSuccess` waits for this refresh).
+ */
 function useGroupMutation<TVars, TData>(
   cluster: string,
   mutationFn: (vars: TVars) => Promise<TData>,
+  deletes?: string,
 ) {
   const queryClient = useQueryClient()
   return useMutation({
     // The variables carry the typed confirmation; nothing needs them once the call is over.
     gcTime: 0,
     mutationFn,
-    onSettled: () => queryClient.invalidateQueries({ queryKey: groupsKey(cluster) }),
+    onSettled: (_data, error) =>
+      deletes === undefined || error
+        ? queryClient.invalidateQueries({ queryKey: groupsKey(cluster) })
+        : Promise.all([
+          queryClient.invalidateQueries({ queryKey: groupsKey(cluster), exact: true }),
+          queryClient.invalidateQueries({
+            queryKey: [...groupsKey(cluster), deletes],
+            refetchType: 'none',
+          }),
+        ]),
   })
 }
 
@@ -96,10 +111,13 @@ export const useResetOffsets = (cluster: string, group: string) =>
 
 /** `confirm` is the group id, typed by the user in the confirmation dialog. */
 export const useDeleteGroup = (cluster: string, group: string) =>
-  useGroupMutation(cluster, (confirm: string) =>
-    unwrap(
-      api.DELETE('/api/clusters/{name}/groups/{group}', {
-        params: { path: { name: cluster, group }, query: { confirm } },
-      }),
-    ),
+  useGroupMutation(
+    cluster,
+    (confirm: string) =>
+      unwrap(
+        api.DELETE('/api/clusters/{name}/groups/{group}', {
+          params: { path: { name: cluster, group }, query: { confirm } },
+        }),
+      ),
+    group,
   )

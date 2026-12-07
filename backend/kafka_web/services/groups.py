@@ -48,6 +48,8 @@ _COORDINATOR_FLUX_CODES = {
     KafkaError.COORDINATOR_LOAD_IN_PROGRESS,
 }
 RETRY_DELAY_S = 0.25
+# A retry is only worth starting with at least this many seconds of the timeout left.
+MIN_ATTEMPT_S = 0.1
 
 
 @dataclass(frozen=True)
@@ -111,21 +113,25 @@ def _as_app_error(failure: BaseException | KafkaError, *, write: bool = False) -
     return map_kafka_exception(failure)
 
 
-def _run_group_request[T](fn: Callable[[], T], timeout: float, *, write: bool = False) -> T:
+def _run_group_request[T](fn: Callable[[float], T], timeout: float, *, write: bool = False) -> T:
     """Run one coordinator-bound admin round trip (issue the call *and* wait for its result).
 
     Raw failures (`KafkaException`, a partition's `KafkaError` raised as one) are mapped here. The
-    ones that mean "the coordinator is moving" are retried until `timeout` has passed.
+    ones that mean "the coordinator is moving" are retried while time is left. All attempts share
+    `timeout`: `fn` gets the seconds left (all of `timeout` on the first try) and must use them for
+    both its request timeout and its wait, so the whole run stays within `timeout`.
     """
     deadline = time.monotonic() + timeout
+    remaining = timeout
     while True:
         try:
-            return fn()
+            return fn(remaining)
         except Exception as exc:
             error = kafka_error_of(exc)
             flux = error is not None and error.code() in _COORDINATOR_FLUX_CODES
-            if flux and time.monotonic() + RETRY_DELAY_S < deadline:
+            if flux and deadline - time.monotonic() - RETRY_DELAY_S >= MIN_ATTEMPT_S:
                 time.sleep(RETRY_DELAY_S)
+                remaining = max(deadline - time.monotonic(), MIN_ATTEMPT_S)
                 continue
             raise _as_app_error(exc, write=write) from None
 
@@ -138,9 +144,9 @@ def _raise_partition_error(tp: TopicPartition) -> None:
 def _describe(admin: AdminClient, group_id: str, timeout: float) -> ConsumerGroupDescription:
     """The group's description; a group that does not exist (DEAD, GROUP_ID_NOT_FOUND) is a 404."""
     description = _run_group_request(
-        lambda: admin.describe_consumer_groups([group_id], request_timeout=timeout)[
+        lambda left: admin.describe_consumer_groups([group_id], request_timeout=left)[
             group_id
-        ].result(timeout=timeout),
+        ].result(timeout=left),
         timeout,
     )
     if description.state == ConsumerGroupState.DEAD:
@@ -187,10 +193,10 @@ def _committed_offsets(
 ) -> dict[tuple[str, int], int]:
     request = ConsumerGroupTopicPartitions(group_id)
 
-    def fetch() -> dict[tuple[str, int], int]:
-        future = admin.list_consumer_group_offsets([request], request_timeout=timeout)[group_id]
+    def fetch(left: float) -> dict[tuple[str, int], int]:
+        future = admin.list_consumer_group_offsets([request], request_timeout=left)[group_id]
         committed: dict[tuple[str, int], int] = {}
-        for tp in future.result(timeout=timeout).topic_partitions or []:
+        for tp in future.result(timeout=left).topic_partitions or []:
             _raise_partition_error(tp)
             committed[(tp.topic, tp.partition)] = tp.offset
         return committed
@@ -419,9 +425,9 @@ def _alter(
 ) -> None:
     request = ConsumerGroupTopicPartitions(group_id, targets)
 
-    def commit() -> None:
-        future = admin.alter_consumer_group_offsets([request], request_timeout=timeout)[group_id]
-        for tp in future.result(timeout=timeout).topic_partitions or []:
+    def commit(left: float) -> None:
+        future = admin.alter_consumer_group_offsets([request], request_timeout=left)[group_id]
+        for tp in future.result(timeout=left).topic_partitions or []:
             _raise_partition_error(tp)
 
     _run_group_request(commit, timeout, write=True)
@@ -521,9 +527,9 @@ def create_group(
 def delete_group(admin: AdminClient, group_id: str, timeout: float = DEFAULT_TIMEOUT_S) -> None:
     _require_empty(_describe(admin, group_id, timeout), group_id)
     _run_group_request(
-        lambda: admin.delete_consumer_groups([group_id], request_timeout=timeout)[group_id].result(
-            timeout=timeout
-        ),
+        lambda left: admin.delete_consumer_groups([group_id], request_timeout=left)[
+            group_id
+        ].result(timeout=left),
         timeout,
         write=True,
     )

@@ -115,6 +115,10 @@ from the keyring, is shown as *unusable* with the reason.
 - Live stream: a bounded queue (1,000 messages) drops the oldest messages under pressure and tells
   the client how many. If all brokers become unreachable the stream ends with an error frame instead
   of hanging.
+- Group ids: creating a group refuses ids containing `/` and the ids `.` and `..` (`422` on
+  `group_id`), because the group routes take the id as one path segment. A group with `/` in its id
+  that another tool created is listed but can't be opened, reset or deleted in kafka-web; use
+  `kafka-consumer-groups.sh` for it.
 - Every admin call has a 10 s timeout (`504 kafka_timeout`); other broker problems are
   `502 broker_unreachable` and similar.
 
