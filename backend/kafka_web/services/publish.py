@@ -13,29 +13,26 @@ from confluent_kafka import KafkaError, KafkaException, Message, Producer
 
 from kafka_web.errors import AppError, BrokerError, KafkaTimeout, ValidationFailed
 from kafka_web.kafka.errors import kafka_error_of, map_kafka_exception, redact
+from kafka_web.kafka.timeouts import METADATA_S, PUBLISH_FLUSH_S
 from kafka_web.kafka.topic_lookup import find_topic
 
-DEFAULT_FLUSH_TIMEOUT_S = 30.0
 # A bulk file may hold at most this many data rows: each row costs memory (parsed message, result,
 # JSON response) and, on a dead broker, up to a flush timeout per full producer queue.
 MAX_BULK_ROWS = 100_000
 # One CSV cell may be as large as the upload itself (csv's own default is 128 KB).
 _CSV_FIELD_LIMIT = 10 * 1024 * 1024
+# csv's field limit is interpreter-global; this module is the app's only csv user and wants it.
+csv.field_size_limit(_CSV_FIELD_LIMIT)
 _JSON_WHITESPACE = re.compile(r"[ \t\n\r]*")
+_QUEUE_FULL_POLL_S = 0.5
+_REPORT_GRACE_S = 0.5  # how long to wait for delivery reports another thread is still serving
+_FORMAT_PREFIX = re.compile(rb"(?:\xef\xbb\xbf)?\s*(.?)", re.DOTALL)  # optional UTF-8 BOM first
 
 
 def _skip_whitespace(text: str, at: int) -> int:
     match = _JSON_WHITESPACE.match(text, at)
     assert match is not None  # the pattern can match the empty string
     return match.end()
-
-
-_QUEUE_FULL_POLL_S = 0.5
-_REPORT_GRACE_S = 0.5  # how long to wait for delivery reports another thread is still serving
-_METADATA_TIMEOUT_S = 10.0
-
-_BOM = b"\xef\xbb\xbf"
-_FORMAT_PREFIX = re.compile(rb"(?:\xef\xbb\xbf)?\s*(.?)", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -154,7 +151,6 @@ def parse_csv(content: bytes, key_column: str | None, value_column: str | None) 
     """One message per data row. The key column (if any) is the key; the value column (if any)
     is the value, else the whole row minus the key is a JSON object; the other columns are
     headers. Rows of the wrong width are `RowError`s."""
-    csv.field_size_limit(_CSV_FIELD_LIMIT)
     try:
         return _csv_items(_decode(content), key_column, value_column)
     except csv.Error as exc:
@@ -394,7 +390,7 @@ def publish(
     producer: Producer,
     topic: str,
     items: Sequence[Item],
-    flush_timeout: float = DEFAULT_FLUSH_TIMEOUT_S,
+    flush_timeout: float = PUBLISH_FLUSH_S,
 ) -> BatchResult:
     """Produce every message, then flush; report each row. A `RowError` is a failed row and
     does not stop the batch. Row numbers of messages are their 1-based position in `items`."""
@@ -434,7 +430,7 @@ def publish_one(
     producer: Producer,
     topic: str,
     message: OutMessage,
-    flush_timeout: float = DEFAULT_FLUSH_TIMEOUT_S,
+    flush_timeout: float = PUBLISH_FLUSH_S,
 ) -> tuple[int, int]:
     """Produce one message and return its `(partition, offset)`; a failure raises the mapped
     `AppError` (unlike `publish`, which reports it as a failed row)."""
@@ -445,6 +441,6 @@ def publish_one(
     return delivery.partition, delivery.offset
 
 
-def require_topic(admin: Any, topic: str, timeout: float = _METADATA_TIMEOUT_S) -> int:
+def require_topic(admin: Any, topic: str, timeout: float = METADATA_S) -> int:
     """The partition count of `topic`; 404 `topic_not_found` if the cluster has no such topic."""
     return len(find_topic(admin, topic, timeout).partitions)

@@ -6,7 +6,7 @@ How a route gets its Kafka client:
 - A route with cheap checks (request body, query model, typed confirmation) calls
   `open_connection(registry, name)` itself after them. FastAPI resolves dependencies before it
   validates the query and body, so a dependency would connect (up to 10 s, or a 502) before the
-  422 it should answer. Write routes declare `WritableCluster` too, which needs no connection.
+  422 it should answer. Write routes declare `WritableClusterDep` too, which needs no connection.
 - Either way an HTTP route's connection comes from `open_connection`, never from `registry.get`,
   so a request racing an edit, delete or disconnect is retried once and then answered 409
   `cluster_changed`. (The live stream calls `registry.get` itself; `register_stream` then ends a
@@ -50,6 +50,9 @@ def writable_cluster(name: str, store: StoreDep) -> ClusterConfig:
     if cfg.read_only:
         raise Forbidden(f"Cluster {name!r} is read-only", code="read_only_cluster")
     return cfg
+
+
+WritableClusterDep = Annotated[ClusterConfig, Depends(writable_cluster)]
 
 
 def require_confirm(expected: str, given: str | None) -> None:

@@ -11,11 +11,10 @@ from confluent_kafka.admin import (
     ResourceType,
 )
 
-from kafka_web.kafka.errors import call_with_timeout
+from kafka_web.kafka.errors import mapped_kafka_call
+from kafka_web.kafka.timeouts import ADMIN_CALL_S
 from kafka_web.kafka.topic_lookup import find_topic_with_partitions
 from kafka_web.services.humanize import humanize_config_value
-
-DEFAULT_TIMEOUT_S = 10.0
 
 
 @dataclass(frozen=True)
@@ -60,8 +59,8 @@ def _replication_factor(partitions: dict[int, Any]) -> int:
     return len(partitions[min(partitions)].replicas)
 
 
-def list_topics(admin: AdminClient, timeout: float = DEFAULT_TIMEOUT_S) -> list[TopicSummary]:
-    metadata = call_with_timeout(lambda: admin.list_topics(timeout=timeout))
+def list_topics(admin: AdminClient, timeout: float = ADMIN_CALL_S) -> list[TopicSummary]:
+    metadata = mapped_kafka_call(lambda: admin.list_topics(timeout=timeout))
     return [
         TopicSummary(
             name=name,
@@ -104,12 +103,12 @@ def _config_entries(admin: AdminClient, topic: str, timeout: float) -> list[Conf
     def fetch() -> dict[str, ConfigEntry]:
         return admin.describe_configs([resource])[resource].result(timeout=timeout)
 
-    entries = [_entry_view(entry) for entry in call_with_timeout(fetch).values()]
+    entries = [_entry_view(entry) for entry in mapped_kafka_call(fetch).values()]
     return sorted(entries, key=lambda e: (e.is_default, e.name))
 
 
 def describe_topic(
-    admin: AdminClient, topic: str, timeout: float = DEFAULT_TIMEOUT_S
+    admin: AdminClient, topic: str, timeout: float = ADMIN_CALL_S
 ) -> TopicConfigView:
     found = find_topic_with_partitions(admin, topic, timeout)
     return TopicConfigView(

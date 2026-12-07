@@ -20,11 +20,12 @@ from pathlib import Path
 from typing import Any
 
 from kafka_web.config.models import ClusterConfig, loads_code
+from kafka_web.kafka.timeouts import MESSAGE_TIMEOUT_MS, SOCKET_CONNECTION_SETUP_TIMEOUT_MS
 
 CLIENT_ID = "kafka-web"
 # Defaults under the user's `extra`: a TCP/TLS connect never waits longer than the admin calls.
-CLIENT_DEFAULTS = {"socket.connection.setup.timeout.ms": "10000"}
-PRODUCER_DEFAULTS = {"message.timeout.ms": "30000"}
+CLIENT_DEFAULTS = {"socket.connection.setup.timeout.ms": SOCKET_CONNECTION_SETUP_TIMEOUT_MS}
+PRODUCER_DEFAULTS = {"message.timeout.ms": MESSAGE_TIMEOUT_MS}
 # Forced over the user's `extra`: no client of ours may ever create a topic. A metadata request
 # for a missing topic would otherwise create it on a broker that allows auto-creation (read-only
 # clusters included), and a topic deleted between publish's existence check and produce() would

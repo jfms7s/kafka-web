@@ -33,7 +33,7 @@ from kafka_web.kafka.consumer import (
     lookup_timestamp_offsets,
     partition_ids,
 )
-from kafka_web.kafka.errors import call_with_timeout, map_kafka_exception
+from kafka_web.kafka.errors import map_kafka_exception, mapped_kafka_call
 from kafka_web.services.offsets import INT32_MAX, INT64_MAX, plan_start_offsets
 
 QUEUE_SIZE = 1000
@@ -179,7 +179,7 @@ class StreamWorker(threading.Thread):
 
     def run(self) -> None:
         try:
-            consumer = call_with_timeout(lambda: self._consumer_factory(self._config()))
+            consumer = mapped_kafka_call(lambda: self._consumer_factory(self._config()))
         except AppError as exc:
             self.error = exc
             return
@@ -246,12 +246,12 @@ class StreamWorker(threading.Thread):
         # authorization failure) that it may not repeat: that one ends the stream, as in
         # `_poll`. Errors queued during or after `assign()` are not covered: they surface on
         # the first real poll and go through `_confirm_client_error` like any other.
-        msg = call_with_timeout(lambda: consumer.poll(0))
+        msg = mapped_kafka_call(lambda: consumer.poll(0))
         err = msg.error() if msg is not None else None
         if err is not None and err.code() != KafkaError._PARTITION_EOF:
             raise map_kafka_exception(err)
         self._client_error = None
-        call_with_timeout(lambda: consumer.assign(tps))
+        mapped_kafka_call(lambda: consumer.assign(tps))
         return True
 
     def _retrying[T](self, call: Callable[[Budget], T], budget: _SlicedBudget) -> T:
@@ -292,7 +292,7 @@ class StreamWorker(threading.Thread):
 
     def _poll(self, consumer: Consumer) -> None:
         while not self.stop_event.is_set():
-            msg = call_with_timeout(lambda: consumer.poll(self._poll_interval))
+            msg = mapped_kafka_call(lambda: consumer.poll(self._poll_interval))
             if self._client_error is not None:  # reported to the error_cb during that poll
                 self._confirm_client_error(consumer)
             if msg is None:

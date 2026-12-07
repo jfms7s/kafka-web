@@ -13,10 +13,10 @@ from kafka_web.errors import (
     Unauthorized,
 )
 from kafka_web.kafka.errors import (
-    call_with_timeout,
     explain_connect_failure,
     kafka_error_of,
     map_kafka_exception,
+    mapped_kafka_call,
 )
 
 
@@ -109,23 +109,23 @@ def test_message_never_contains_password_values(text: str):
         assert "hunter2" not in str(mapped)
 
 
-def test_call_with_timeout_returns_value():
-    assert call_with_timeout(lambda: 42) == 42
+def test_mapped_kafka_call_returns_value():
+    assert mapped_kafka_call(lambda: 42) == 42
 
 
-def test_call_with_timeout_maps_exceptions():
+def test_mapped_kafka_call_maps_exceptions():
     def boom():
         raise kafka_exc(KafkaError._TIMED_OUT)
 
     with pytest.raises(KafkaTimeout) as info:
-        call_with_timeout(boom)
+        mapped_kafka_call(boom)
     assert info.value.__cause__ is None  # the original may embed config values
 
 
-def test_call_with_timeout_maps_future_timeouts():
+def test_mapped_kafka_call_maps_future_timeouts():
     future: concurrent.futures.Future[int] = concurrent.futures.Future()
     with pytest.raises(KafkaTimeout):
-        call_with_timeout(lambda: future.result(timeout=0.01))
+        mapped_kafka_call(lambda: future.result(timeout=0.01))
 
 
 # --- connect-failure refinement ----------------------------------------------------------------

@@ -5,12 +5,11 @@ from typing import Any
 from confluent_kafka.admin import TopicMetadata
 
 from kafka_web.errors import NotFound
-from kafka_web.kafka.errors import call_with_timeout, map_kafka_exception
+from kafka_web.kafka.errors import map_kafka_exception, mapped_kafka_call
+from kafka_web.kafka.timeouts import ADMIN_CALL_S
 
-DEFAULT_TIMEOUT_S = 10.0
 
-
-def find_topic(admin: Any, topic: str, timeout: float = DEFAULT_TIMEOUT_S) -> TopicMetadata:
+def find_topic(admin: Any, topic: str, timeout: float = ADMIN_CALL_S) -> TopicMetadata:
     """Metadata of `topic`; 404 `topic_not_found` if the cluster has no such topic.
 
     Looks the topic up in the full listing, never by asking the brokers about that one name: a
@@ -19,7 +18,7 @@ def find_topic(admin: Any, topic: str, timeout: float = DEFAULT_TIMEOUT_S) -> To
     throwaway consumers' `kafka/consumer.partition_ids` is the documented exception: it asks by
     name and relies on the forced `allow.auto.create.topics=false` (its docstring says why).
     """
-    metadata = call_with_timeout(lambda: admin.list_topics(timeout=timeout))
+    metadata = mapped_kafka_call(lambda: admin.list_topics(timeout=timeout))
     found = metadata.topics.get(topic)
     if found is None:
         raise NotFound(f"Topic {topic!r} does not exist", code="topic_not_found")
@@ -29,7 +28,7 @@ def find_topic(admin: Any, topic: str, timeout: float = DEFAULT_TIMEOUT_S) -> To
 
 
 def find_topic_with_partitions(
-    admin: Any, topic: str, timeout: float = DEFAULT_TIMEOUT_S
+    admin: Any, topic: str, timeout: float = ADMIN_CALL_S
 ) -> TopicMetadata:
     """`find_topic`, and 404 `topic_not_found` as well if the topic has no partitions."""
     found = find_topic(admin, topic, timeout)
@@ -38,6 +37,6 @@ def find_topic_with_partitions(
     return found
 
 
-def topic_partition_ids(admin: Any, topic: str, timeout: float = DEFAULT_TIMEOUT_S) -> list[int]:
+def topic_partition_ids(admin: Any, topic: str, timeout: float = ADMIN_CALL_S) -> list[int]:
     """Sorted partition ids of `topic`; 404 `topic_not_found` if it is missing or has none."""
     return sorted(find_topic_with_partitions(admin, topic, timeout).partitions)

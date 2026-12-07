@@ -3,24 +3,21 @@
 from dataclasses import asdict
 from typing import Annotated, Literal, Self
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from kafka_web.api.deps import (
     AdminDep,
     RegistryDep,
+    WritableClusterDep,
     open_connection,
     require_confirm,
-    writable_cluster,
 )
-from kafka_web.config.models import ClusterConfig
 from kafka_web.errors import ValidationFailed
 from kafka_web.services import groups as group_service
 from kafka_web.services.offsets import INT32_MAX, INT64_MAX
 
 router = APIRouter()
-
-WritableCluster = Annotated[ClusterConfig, Depends(writable_cluster)]
 
 
 class GroupSummaryView(BaseModel):
@@ -189,7 +186,7 @@ def describe_group(name: str, group: str, admin: AdminDep) -> GroupDetailView:
 
 @router.post("/clusters/{name}/groups", status_code=201)
 def create_group(
-    name: str, body: CreateGroupRequest, registry: RegistryDep, _cluster: WritableCluster
+    name: str, body: CreateGroupRequest, registry: RegistryDep, _cluster: WritableClusterDep
 ) -> CreatedGroupView:
     admin = open_connection(registry, name).admin
     group_service.create_group(admin, body.group_id, body.topic, body.start)
@@ -198,7 +195,7 @@ def create_group(
 
 @router.post("/clusters/{name}/groups/{group}/reset/preview")
 def preview_reset(
-    name: str, group: str, body: ResetRequest, registry: RegistryDep, _cluster: WritableCluster
+    name: str, group: str, body: ResetRequest, registry: RegistryDep, _cluster: WritableClusterDep
 ) -> ResetPreviewView:
     """The targets a reset with this body would commit; commits nothing, ignores `confirm`."""
     admin = open_connection(registry, name).admin
@@ -210,7 +207,7 @@ def preview_reset(
 
 @router.post("/clusters/{name}/groups/{group}/reset")
 def reset_offsets(
-    name: str, group: str, body: ResetRequest, registry: RegistryDep, _cluster: WritableCluster
+    name: str, group: str, body: ResetRequest, registry: RegistryDep, _cluster: WritableClusterDep
 ) -> OffsetListView:
     require_confirm(group, body.confirm)
     admin = open_connection(registry, name).admin
@@ -225,7 +222,7 @@ def delete_group(
     name: str,
     group: str,
     registry: RegistryDep,
-    _cluster: WritableCluster,
+    _cluster: WritableClusterDep,
     confirm: Annotated[str | None, Query()] = None,
 ) -> Response:
     require_confirm(group, confirm)

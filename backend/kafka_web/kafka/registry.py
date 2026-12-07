@@ -15,16 +15,14 @@ from confluent_kafka.admin import AdminClient
 from kafka_web.config.store import ClusterStore
 from kafka_web.errors import AppError, Conflict
 from kafka_web.kafka.client_config import admin_config, base_config, producer_config
-from kafka_web.kafka.errors import call_with_timeout, explain_connect_failure
+from kafka_web.kafka.errors import explain_connect_failure, mapped_kafka_call
+from kafka_web.kafka.timeouts import ADMIN_CALL_S, PRODUCER_CLOSE_FLUSH_S
 
 logger = logging.getLogger(__name__)
 
-ADMIN_TIMEOUT_S = 10.0
-PRODUCER_FLUSH_TIMEOUT_S = 5
 
-
-def check_connectivity(admin: AdminClient, timeout: float = ADMIN_TIMEOUT_S) -> None:
-    call_with_timeout(lambda: admin.list_topics(timeout=timeout))
+def check_connectivity(admin: AdminClient, timeout: float = ADMIN_CALL_S) -> None:
+    mapped_kafka_call(lambda: admin.list_topics(timeout=timeout))
 
 
 @dataclass(eq=False)
@@ -42,7 +40,7 @@ class ClusterConnection:
         for stop in list(self.streams):
             stop.set()
         self.streams.clear()
-        self.producer.flush(PRODUCER_FLUSH_TIMEOUT_S)
+        self.producer.flush(PRODUCER_CLOSE_FLUSH_S)
 
 
 class _Attempt:
@@ -152,9 +150,6 @@ class ConnectionRegistry:
             attempt.done.wait()
         return attempt.outcome()
 
-    def connect(self, name: str) -> ClusterConnection:
-        return self.get(name)
-
     def disconnect(self, name: str) -> None:
         """Close the connection and stop its streams; waits for an in-flight connect first, so
         a connect that started before this call cannot cache a connection after it."""
@@ -261,7 +256,7 @@ class ConnectionRegistry:
     def _open(self, name: str) -> ClusterConnection:
         conf = self.client_config(name)
         admin = self._connected_admin(conf)
-        producer = call_with_timeout(lambda: self._producer_factory(producer_config(conf)))
+        producer = mapped_kafka_call(lambda: self._producer_factory(producer_config(conf)))
         return ClusterConnection(
             name=name,
             client_config=conf,
@@ -273,11 +268,11 @@ class ConnectionRegistry:
     def _connected_admin(self, conf: dict[str, str]) -> AdminClient:
         """Create an admin client and run the connectivity check; nothing is kept on failure."""
         reported = _ReportedErrors()
-        admin = call_with_timeout(
+        admin = mapped_kafka_call(
             lambda: self._admin_factory(admin_config(conf, error_cb=reported))
         )
         try:
-            call_with_timeout(lambda: self._check(admin))
+            mapped_kafka_call(lambda: self._check(admin))
         except AppError as exc:
             admin.poll(0)  # serve the queued error events into `reported`
             raise explain_connect_failure(exc, reported.snapshot()) from None
