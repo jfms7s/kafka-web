@@ -73,8 +73,7 @@ def list_topics(admin: AdminClient, timeout: float = DEFAULT_TIMEOUT_S) -> list[
     ]
 
 
-def _partition_details(admin: AdminClient, topic: str, timeout: float) -> list[PartitionDetail]:
-    found = find_topic_with_partitions(admin, topic, timeout)
+def _partition_details(partitions: dict[int, Any]) -> list[PartitionDetail]:
     return [
         PartitionDetail(
             id=p.id,
@@ -83,7 +82,7 @@ def _partition_details(admin: AdminClient, topic: str, timeout: float) -> list[P
             isr=list(p.isrs),
             error=p.error.name() if p.error is not None else None,
         )
-        for _, p in sorted(found.partitions.items())
+        for _, p in sorted(partitions.items())
     ]
 
 
@@ -112,10 +111,10 @@ def _config_entries(admin: AdminClient, topic: str, timeout: float) -> list[Conf
 def describe_topic(
     admin: AdminClient, topic: str, timeout: float = DEFAULT_TIMEOUT_S
 ) -> TopicConfigView:
-    partitions = _partition_details(admin, topic, timeout)
+    found = find_topic_with_partitions(admin, topic, timeout)
     return TopicConfigView(
         name=topic,
-        partitions=partitions,
-        replication_factor=len(partitions[0].replicas),
+        partitions=_partition_details(found.partitions),
+        replication_factor=_replication_factor(found.partitions),
         entries=_config_entries(admin, topic, timeout),
     )
