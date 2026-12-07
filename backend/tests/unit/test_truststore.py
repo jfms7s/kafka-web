@@ -356,12 +356,13 @@ def test_pkcs12_with_unsupported_legacy_encryption(monkeypatch):
     assert exc.value.field == "truststore"
 
 
-def test_pem_with_only_trusted_certificate_block_is_empty():
-    # cryptography cannot parse OpenSSL's "TRUSTED CERTIFICATE" blocks, so they do not count.
+def test_pem_with_only_trusted_certificate_blocks_says_how_to_fix_it(certs):
+    # cryptography cannot parse OpenSSL's "TRUSTED CERTIFICATE" blocks, so they do not count; the
+    # message must name the format and the re-export, not read as if the file were empty.
     with pytest.raises(TruststoreError) as exc:
-        truststore_to_pem(
-            b"-----BEGIN TRUSTED CERTIFICATE-----\nAAAA\n-----END TRUSTED CERTIFICATE-----\n",
-            None,
-        )
+        truststore_to_pem(trusted_pem(certs.ca_cert) + trusted_pem(certs.leaf_cert), None)
 
     assert exc.value.code == "truststore_empty"
+    assert exc.value.field == "truststore"
+    assert "TRUSTED CERTIFICATE" in exc.value.message
+    assert "openssl x509" in exc.value.message
