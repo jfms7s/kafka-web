@@ -29,9 +29,10 @@ class TopicSummary:
 @dataclass(frozen=True)
 class PartitionDetail:
     id: int
-    leader: int
+    leader: int  # -1 when the partition has no leader
     replicas: list[int]
     isr: list[int]
+    error: str | None = None  # KafkaError name of the partition's metadata error, if any
 
 
 @dataclass(frozen=True)
@@ -75,7 +76,13 @@ def list_topics(admin: AdminClient, timeout: float = DEFAULT_TIMEOUT_S) -> list[
 def _partition_details(admin: AdminClient, topic: str, timeout: float) -> list[PartitionDetail]:
     found = find_topic_with_partitions(admin, topic, timeout)
     return [
-        PartitionDetail(id=p.id, leader=p.leader, replicas=list(p.replicas), isr=list(p.isrs))
+        PartitionDetail(
+            id=p.id,
+            leader=p.leader,
+            replicas=list(p.replicas),
+            isr=list(p.isrs),
+            error=p.error.name() if p.error is not None else None,
+        )
         for _, p in sorted(found.partitions.items())
     ]
 

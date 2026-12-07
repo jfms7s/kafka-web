@@ -70,6 +70,22 @@ def test_describe_topic_partitions_sorted_and_rf_from_first_partition() -> None:
     assert admin.list_topics_calls == [{"topic": None, "timeout": 10.0}]
 
 
+def test_describe_topic_reports_a_partition_metadata_error_by_name() -> None:
+    error = KafkaError(KafkaError.LEADER_NOT_AVAILABLE)
+    meta = topic_meta(
+        "orders",
+        [partition(0, 1, [1, 2], [1, 2]), partition(1, -1, [2, 1], [], error=error)],
+    )
+    admin = FakeTopicAdmin({"orders": meta}, {"orders": {}})
+
+    partitions = describe_topic(admin, "orders").partitions
+
+    assert partitions == [
+        PartitionDetail(0, 1, [1, 2], [1, 2], error=None),
+        PartitionDetail(1, -1, [2, 1], [], error="LEADER_NOT_AVAILABLE"),
+    ]
+
+
 def test_describe_topic_entries_non_default_first_then_by_name() -> None:
     admin = FakeTopicAdmin(
         {"orders": orders_meta()},
