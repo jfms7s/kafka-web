@@ -36,7 +36,7 @@ from kafka_web.services.offsets import (
 )
 
 POLL_SLICE_S = 0.5  # longest single wait: keeps the deadline check responsive
-BATCH_SIZE = 500  # most messages one `consume()` call takes
+BATCH_SIZE = 500  # most messages one loop turn takes (one `poll()`, then one `consume()` drain)
 
 logger = logging.getLogger(__name__)
 
@@ -71,9 +71,18 @@ def _poll_until_done(
         wait = min(POLL_SLICE_S, remaining)
         # Never ask for more than the cap still allows, so a batch can't overshoot `limit`.
         batch = BATCH_SIZE if limit is None else min(limit - len(collected), BATCH_SIZE)
-        received = mapped_kafka_call(
-            lambda wait=wait, batch=batch: consumer.consume(num_messages=batch, timeout=wait)
-        )
+        # `consume()` returns only when the batch is full or its timeout expires, never on a
+        # partition EOF, so a read that ends short of `batch` would wait out the whole slice.
+        # Block with `poll()` (which returns on the first event, EOF included), then take what
+        # is already queued without waiting.
+        first = mapped_kafka_call(lambda wait=wait: consumer.poll(wait))
+        if first is None:
+            continue
+        received = [first]
+        if batch > 1:
+            received += mapped_kafka_call(
+                lambda batch=batch: consumer.consume(num_messages=batch - 1, timeout=0)
+            )
         for msg in received:
             partition = msg.partition()
             err = msg.error()

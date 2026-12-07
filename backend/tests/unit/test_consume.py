@@ -4,7 +4,7 @@ import pytest
 from confluent_kafka import KafkaError, KafkaException
 
 from kafka_web.errors import BrokerError, KafkaTimeout, NotFound, ValidationFailed
-from kafka_web.services.consume import SnapshotParams, consume_snapshot
+from kafka_web.services.consume import POLL_SLICE_S, SnapshotParams, consume_snapshot
 from tests.fakes import FakeClock, FakeConsumer, FakeMessage, FakeOffsetsAdmin, eof
 
 CONF = {"bootstrap.servers": "b1:9092", "sasl.password": "s3cret"}
@@ -58,7 +58,7 @@ def test_stops_at_count() -> None:
     result = h.run(start="earliest", count=3)
 
     assert [m.offset for m in result] == [0, 1, 2]
-    assert h.consumer.batch_sizes == [3]  # the batch is capped at what `count` still allows
+    assert h.consumer.batch_sizes == [2]  # first by poll, the drain capped at what `count` allows
 
 
 def test_stops_at_deadline_on_an_idle_topic() -> None:
@@ -478,7 +478,7 @@ def test_a_batch_is_consumed_per_call_not_one_message_per_call() -> None:
     result = h.run(start="earliest", count=1200, timeout=60)
 
     assert len(result) == 1200
-    assert h.consumer.batch_sizes == [500, 500, 200]
+    assert h.consumer.batch_sizes == [499, 499, 199]  # each turn: one polled message plus the drain
     assert [m.offset for m in result] == list(range(1200))
 
 
@@ -488,7 +488,7 @@ def test_the_cap_holds_across_batches() -> None:
     result = h.run(start="earliest", count=620, timeout=60)
 
     assert [m.offset for m in result] == list(range(620))
-    assert h.consumer.batch_sizes == [500, 120]
+    assert h.consumer.batch_sizes == [499, 119]
 
 
 def test_latest_reads_whole_ranges_in_batches_and_trims() -> None:
@@ -497,7 +497,7 @@ def test_latest_reads_whole_ranges_in_batches_and_trims() -> None:
     result = h.run(start="latest", count=600, timeout=60)
 
     assert [m.offset for m in result] == list(range(100, 700))
-    assert h.consumer.batch_sizes == [500, 500]
+    assert h.consumer.batch_sizes == [499, 499]
 
 
 def test_eof_and_messages_inside_one_batch_are_handled_in_order() -> None:
@@ -536,3 +536,25 @@ def test_snapshot_consumer_bounds_the_prefetch_queue() -> None:
 
     assert h.consumer.conf["queued.min.messages"] == "5000"
     assert h.consumer.conf["queued.max.messages.kbytes"] == "4096"
+
+
+def test_a_snapshot_that_fits_in_one_batch_does_not_wait_out_a_slice_after_the_last_eof() -> None:
+    # librdkafka's consume() returns only when the batch is full or its timeout expires, never on
+    # EOF: a latest/offset snapshot reads fewer messages than the batch size, so it must not
+    # block in consume() for the first events.
+    h = Harness(marks={0: (0, 100)}, script=[*msgs(0, 0, 100), eof(0, 100)], tick=0.001)
+
+    result = h.run(start="latest", count=100, timeout=10)
+
+    assert len(result) == 100
+    assert h.clock.now - 1000.0 < POLL_SLICE_S
+
+
+def test_the_first_event_is_waited_for_then_the_rest_is_drained_without_waiting() -> None:
+    h = Harness(marks={0: (0, 5)}, script=[None, *msgs(0, 0, 5)], tick=0.001)
+
+    result = h.run(start="earliest", count=100, timeout=10)
+
+    assert [m.offset for m in result] == [0, 1, 2, 3, 4]
+    assert h.consumer.poll_timeouts == [POLL_SLICE_S, POLL_SLICE_S]  # idle slice, then the first
+    assert set(h.consumer.consume_timeouts) == {0}
