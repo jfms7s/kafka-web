@@ -84,10 +84,16 @@ KAFKA_WEB_CONFIG_DIR=$(mktemp -d) ./start.sh prod
 A cluster has a lowercase name (`^[a-z0-9][a-z0-9-]{0,62}$`, immutable), an `env` tag (`dev`, `stg`,
 `prd`, ...), optional `region`, `bootstrap_servers`, `security_protocol`
 (`PLAINTEXT` | `SSL` | `SASL_PLAINTEXT` | `SASL_SSL`), `sasl_mechanism` (`PLAIN` | `SCRAM-SHA-256` |
-`SCRAM-SHA-512`), `sasl_username`, `read_only`, and optional raw librdkafka properties in `extra`
-(keys owned by the typed fields, such as `bootstrap.servers` or `sasl.*`, are rejected, as are
-properties that load native code or set callbacks: `plugin.library.paths`, `ssl.engine.*`,
-`ssl.providers`, `*_cb`, `on_delivery`, `on_commit`, `logger`, `opaque`).
+`SCRAM-SHA-512`), `sasl_username`, `read_only`, and optional librdkafka tuning properties in
+`extra`. Only these keys are accepted (exact match):
+`client.rack`, `debug`, `isolation.level`, `socket.timeout.ms`, `socket.keepalive.enable`,
+`socket.connection.setup.timeout.ms`, `metadata.max.age.ms`, `topic.metadata.refresh.interval.ms`,
+`request.timeout.ms`, `message.timeout.ms`, `fetch.max.bytes`, `max.partition.fetch.bytes`,
+`fetch.wait.max.ms`, `fetch.min.bytes`, `receive.message.max.bytes`, `message.max.bytes`,
+`linger.ms`, `batch.size`, `batch.num.messages`, `compression.type`, `broker.address.family`,
+`reconnect.backoff.ms`, `reconnect.backoff.max.ms`. The API answers 422 for any other key. An older
+`clusters.yaml` entry with another key still loads, but the key is ignored when the cluster
+connects, with a warning in the log that names the key (never its value).
 Deleting a cluster removes its YAML entry, keyring secret and PEM file and closes its connection and
 streams.
 

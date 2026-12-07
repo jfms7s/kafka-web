@@ -85,12 +85,27 @@ def test_bootstrap_servers_whitespace_is_stripped():
 
 def test_extra_is_merged_last_and_may_override_defaults():
     conf = build_client_config(
-        cfg(extra={"fetch.max.bytes": "1", "client.id": "mine"}),
+        cfg(extra={"fetch.max.bytes": "1", "socket.timeout.ms": "5"}),
         sasl_password=None,
         ca_location=None,
     )
     assert conf["fetch.max.bytes"] == "1"
-    assert conf["client.id"] == "mine"
+    assert conf["socket.timeout.ms"] == "5"
+
+
+def test_build_drops_non_allowed_extra_keys_with_a_warning_naming_only_the_key(caplog):
+    # clusters.yaml entries older than the allowlist still load; their other keys are ignored.
+    conf = build_client_config(
+        cfg(extra={"client.id": "mine", "queued.min.messages": "secret-looking-value"}),
+        sasl_password=None,
+        ca_location=None,
+    )
+    assert conf["client.id"] == "kafka-web"
+    assert "queued.min.messages" not in conf
+    assert "client.id" in caplog.text
+    assert "queued.min.messages" in caplog.text
+    assert "secret-looking-value" not in caplog.text
+    assert "mine" not in caplog.text
 
 
 def test_tls_without_ca_location_is_a_programming_error():
@@ -158,8 +173,12 @@ CLIENT_BUILDERS = {
 
 @pytest.mark.parametrize("build", CLIENT_BUILDERS.values(), ids=CLIENT_BUILDERS.keys())
 def test_no_client_type_can_auto_create_topics_but_extra_overrides_defaults(build):
-    extra = {"allow.auto.create.topics": "true", "socket.connection.setup.timeout.ms": "3000"}
-    base = base_config(cfg(extra=extra), sasl_password=None, ca_location=None)
+    base = base_config(
+        cfg(extra={"socket.connection.setup.timeout.ms": "3000"}),
+        sasl_password=None,
+        ca_location=None,
+    )
+    base["allow.auto.create.topics"] = "true"
 
     conf = build(base)
 
@@ -199,15 +218,8 @@ def test_snapshot_and_stream_consumer_configs_bound_the_prefetch_queue():
     assert big["queued.min.messages"] == "5000"
     assert small["queued.max.messages.kbytes"] == "4096"
     assert small["enable.partition.eof"] == "true"
-    stream = stream_consumer_config(
-        {**base, "queued.max.messages.kbytes": "999999"}, error_cb=_on_error
-    )
-    assert stream["queued.max.messages.kbytes"] == "8192"  # a larger `extra` value is capped
-    smaller = {**base, "queued.max.messages.kbytes": "1024"}
-    assert (
-        stream_consumer_config(smaller, error_cb=_on_error)["queued.max.messages.kbytes"] == "1024"
-    )
-    assert snapshot_consumer_config(smaller, count=10)["queued.max.messages.kbytes"] == "1024"
+    stream = stream_consumer_config(base, error_cb=_on_error)
+    assert stream["queued.max.messages.kbytes"] == "8192"
     assert stream["queued.min.messages"] == "7"  # only the user's own setting
     assert stream["enable.partition.eof"] == "false"
     assert stream["error_cb"] is _on_error
@@ -225,3 +237,10 @@ def test_consumer_isolation_level_follows_the_config_and_defaults_to_read_commit
     conf: dict[str, str], expected: IsolationLevel
 ) -> None:
     assert consumer_isolation_level(conf) == expected
+
+
+def test_consumer_prefetch_cap_overrides_a_larger_base_value():
+    base = {"bootstrap.servers": "b1:9092", "queued.max.messages.kbytes": "999999"}
+    assert snapshot_consumer_config(base, count=10)["queued.max.messages.kbytes"] == "4096"
+    stream = stream_consumer_config(base, error_cb=_on_error)
+    assert stream["queued.max.messages.kbytes"] == "8192"

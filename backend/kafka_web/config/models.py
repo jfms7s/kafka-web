@@ -60,6 +60,37 @@ def loads_code(key: str) -> bool:
     )
 
 
+# The only librdkafka properties `extra` may set (exact keys, no prefixes). The API rejects any
+# other key; `build_client_config` drops them from older clusters.yaml entries with a warning.
+ALLOWED_EXTRA_KEYS = frozenset(
+    {
+        "client.rack",
+        "debug",
+        "isolation.level",
+        "socket.timeout.ms",
+        "socket.keepalive.enable",
+        "socket.connection.setup.timeout.ms",
+        "metadata.max.age.ms",
+        "topic.metadata.refresh.interval.ms",
+        "request.timeout.ms",
+        "message.timeout.ms",
+        "fetch.max.bytes",
+        "max.partition.fetch.bytes",
+        "fetch.wait.max.ms",
+        "fetch.min.bytes",
+        "receive.message.max.bytes",
+        "message.max.bytes",
+        "linger.ms",
+        "batch.size",
+        "batch.num.messages",
+        "compression.type",
+        "broker.address.family",
+        "reconnect.backoff.ms",
+        "reconnect.backoff.max.ms",
+    }
+)
+
+
 # Env names that make a cluster read-only unless its `read_only` is set explicitly. Compared
 # after stripping, case-insensitively.
 PRODUCTION_ENVS = frozenset({"prd", "prod", "production"})
@@ -208,6 +239,19 @@ class ClusterInput(ClusterBase):
                 raise ValidationFailed(
                     f"extra: property {key!r}: TLS certificate and hostname verification "
                     "cannot be disabled",
+                    field="extra",
+                )
+        return extra
+
+    @field_validator("extra")
+    @classmethod
+    def _extra_must_be_allowed(cls, extra: dict[str, str]) -> dict[str, str]:
+        # Runs after the base checks (secrets first, so a secret value is never echoed).
+        for key in extra:
+            if key not in ALLOWED_EXTRA_KEYS:
+                raise ValidationFailed(
+                    f"extra: property {key!r} is not supported; allowed: "
+                    f"{', '.join(sorted(ALLOWED_EXTRA_KEYS))}",
                     field="extra",
                 )
         return extra

@@ -6,7 +6,8 @@ below overrides the ones before it:
 1. Defaults: `CLIENT_DEFAULTS` for every client, plus `PRODUCER_DEFAULTS` for the producer.
 2. Typed fields of the cluster (bootstrap servers, security protocol, SASL, CA location,
    `client.id`).
-3. The user's `extra` (properties that load code are refused, never applied).
+3. The user's `extra`, limited to `ALLOWED_EXTRA_KEYS` (others are dropped with a warning;
+   properties that load code are refused, never applied).
 4. TLS clusters only: `TLS_VERIFICATION`, so `extra` can't turn certificate checks off.
 5. Per client type: the throwaway-group consumer keys, then `FORCED`, then callbacks.
 
@@ -15,6 +16,7 @@ Steps 1-4 produce the base dict (`base_config`); `admin_config`, `producer_confi
 producer defaults, under the base) to it.
 """
 
+import logging
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -22,8 +24,10 @@ from typing import Any
 
 from confluent_kafka import IsolationLevel
 
-from kafka_web.config.models import ClusterConfig, loads_code
+from kafka_web.config.models import ALLOWED_EXTRA_KEYS, ClusterConfig, loads_code
 from kafka_web.kafka.timeouts import MESSAGE_TIMEOUT_MS, SOCKET_CONNECTION_SETUP_TIMEOUT_MS
+
+logger = logging.getLogger(__name__)
 
 CLIENT_ID = "kafka-web"
 # Defaults under the user's `extra`: a TCP/TLS connect never waits longer than the admin calls.
@@ -37,7 +41,7 @@ FORCED = {"allow.auto.create.topics": "false"}
 # Snapshot consumers only: a snapshot reads about `count` messages and stops, so librdkafka must not
 # prefetch its defaults (100,000 messages, 64 MiB, both for the consumer's whole fetch queue). The
 # queue minimum follows `count` (never below SNAPSHOT_MIN_QUEUED_MESSAGES); the byte cap is per
-# client, and lowers but never raises a smaller `queued.max.messages.kbytes` from `extra`.
+# client (`queued.max.messages.kbytes` is not an allowed `extra` key, so the cap is the value).
 SNAPSHOT_MIN_QUEUED_MESSAGES = 1_000
 SNAPSHOT_QUEUED_MAX_KBYTES = 4_096
 # Stream consumers only: a replay stops polling while the browser is behind and relies on
@@ -45,7 +49,7 @@ SNAPSHOT_QUEUED_MAX_KBYTES = 4_096
 # replay hold far more than the stream's own queue. Only the byte cap is lowered: the message
 # limit stays at 100,000, which binds first for tiny messages (measured: 1-byte messages, about
 # 100,000 read ahead and ~48 MiB of librdkafka overhead), because lowering it slowed replays of
-# small messages 2-3x. Like the snapshot cap it never raises a smaller value from `extra`. Smaller
+# small messages 2-3x. Smaller
 # caps cost throughput, since every refill of an emptied prefetch waits a fetch round trip:
 # against a mock cluster 1 MiB ran a replay at ~12k msg/s and 256 KiB at ~5k msg/s, while 4 MiB
 # and more kept up with the drain (~27k msg/s) on that small topic; 8 MiB leaves headroom.
@@ -82,7 +86,13 @@ def build_client_config(
     # Validation already rejects these; refuse again so no path can hand them to librdkafka.
     if blocked := [key for key in cfg.extra if loads_code(key)]:
         raise ValueError(f"extra holds properties that load code: {', '.join(blocked)}")
-    conf.update(cfg.extra)
+    for key in cfg.extra:
+        if key not in ALLOWED_EXTRA_KEYS:
+            # Old clusters.yaml entries may predate the allowlist; never log the value.
+            logger.warning(
+                "Ignoring extra property %r of cluster %r: not in the allowed list", key, cfg.name
+            )
+    conf.update({k: v for k, v in cfg.extra.items() if k in ALLOWED_EXTRA_KEYS})
     if cfg.uses_tls:
         # Forced after `extra`, like FORCED: TLS verification can't be turned off.
         # Old clusters.yaml entries may still carry an opt-out; this value wins over it.
@@ -136,21 +146,12 @@ def consumer_isolation_level(conf: dict[str, Any]) -> IsolationLevel:
     return IsolationLevel.READ_COMMITTED
 
 
-def _capped_kbytes(base: dict[str, str], cap: int) -> str:
-    """`cap`, or the cluster's own `queued.max.messages.kbytes` (from `extra`) when smaller."""
-    try:
-        own = int(base["queued.max.messages.kbytes"])
-    except (KeyError, ValueError):
-        return str(cap)
-    return str(min(own, cap)) if own > 0 else str(cap)
-
-
 def snapshot_consumer_config(base: dict[str, str], *, count: int) -> dict[str, Any]:
     """`consumer_config` for a snapshot of `count` messages, with the prefetch queue bounded."""
     return {
         **consumer_config(base, partition_eof=True),
         "queued.min.messages": str(max(count, SNAPSHOT_MIN_QUEUED_MESSAGES)),
-        "queued.max.messages.kbytes": _capped_kbytes(base, SNAPSHOT_QUEUED_MAX_KBYTES),
+        "queued.max.messages.kbytes": str(SNAPSHOT_QUEUED_MAX_KBYTES),
     }
 
 
@@ -160,5 +161,5 @@ def stream_consumer_config(
     """`consumer_config` for a live stream (no EOF events), with the prefetch queue bounded."""
     return {
         **consumer_config(base, partition_eof=False, error_cb=error_cb),
-        "queued.max.messages.kbytes": _capped_kbytes(base, STREAM_QUEUED_MAX_KBYTES),
+        "queued.max.messages.kbytes": str(STREAM_QUEUED_MAX_KBYTES),
     }

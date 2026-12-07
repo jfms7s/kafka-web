@@ -1,7 +1,7 @@
 import pytest
 from pydantic import SecretStr
 
-from kafka_web.config.models import ClusterBase, ClusterConfig, ClusterInput
+from kafka_web.config.models import ALLOWED_EXTRA_KEYS, ClusterBase, ClusterConfig, ClusterInput
 from kafka_web.errors import AppError, ValidationFailed
 
 
@@ -278,3 +278,53 @@ def test_explicit_read_only_true_stays_on_other_envs():
 def test_read_only_default_applies_to_config_and_input():
     assert ClusterConfig(name="p", env="prod", bootstrap_servers="b:1").read_only is True
     assert ClusterInput(name="p", env="prod", bootstrap_servers="b:1").read_only is True
+
+
+# Keys with a specific denylist message are rejected too (see the denylist tests); these have none.
+NON_ALLOWED_EXTRA = ["queued.min.messages", "client.id", "made.up.key"]
+
+
+@pytest.mark.parametrize(
+    ("key", "specific"),
+    [
+        ("plugin.library.paths", "can load native code"),
+        ("ssl.engine.location", "can load native code"),
+        ("enable.ssl.certificate.verification", "verification cannot be disabled"),
+    ],
+)
+def test_input_still_rejects_denylisted_keys(key, specific):
+    with pytest.raises(ValidationFailed) as exc:
+        ClusterInput(name="a", env="dev", bootstrap_servers="b:1", extra={key: "x"})
+    assert exc.value.field == "extra"
+    # The specific denylist message wins over the generic allowlist one.
+    assert specific in exc.value.message
+    assert "allowed:" not in exc.value.message
+
+
+@pytest.mark.parametrize("key", NON_ALLOWED_EXTRA)
+def test_input_rejects_non_allowed_extra_keys_naming_the_allowed_ones(key):
+    with pytest.raises(ValidationFailed) as exc:
+        ClusterInput(name="a", env="dev", bootstrap_servers="b:1", extra={key: "x"})
+    assert exc.value.field == "extra"
+    assert "allowed:" in exc.value.message
+    assert "fetch.max.bytes" in exc.value.message
+
+
+@pytest.mark.parametrize("key", sorted(ALLOWED_EXTRA_KEYS))
+def test_input_accepts_every_allowed_extra_key(key):
+    cluster = ClusterInput(name="a", env="dev", bootstrap_servers="b:1", extra={key: "1"})
+    assert cluster.extra == {key: "1"}
+
+
+def test_input_rejects_secret_before_allowlist_without_echoing_the_value():
+    with pytest.raises(ValidationFailed) as exc:
+        ClusterInput(name="a", env="dev", bootstrap_servers="b:1", extra={"x.password": "hunter2"})
+    assert "secrets cannot be stored" in exc.value.message
+    assert "hunter2" not in exc.value.message
+
+
+def test_config_still_loads_entries_with_non_allowed_extra_keys():
+    cluster = ClusterConfig(
+        name="a", env="dev", bootstrap_servers="b:1", extra={"made.up.key": "x"}
+    )
+    assert cluster.extra == {"made.up.key": "x"}

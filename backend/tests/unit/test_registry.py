@@ -121,8 +121,9 @@ def test_get_connects_lazily(store: ClusterStore, registry: ConnectionRegistry, 
 def test_extra_cannot_turn_topic_auto_creation_back_on(
     store: ClusterStore, registry: ConnectionRegistry, fakes: Fakes
 ):
-    # Viewing a missing topic must never create it, whatever the user's `extra` says.
-    store.create(plaintext(extra={"allow.auto.create.topics": "true"}))
+    # Viewing a missing topic must never create it. `extra` can no longer set the key at all
+    # (allowlist), but the forced value stays as defence in depth.
+    store.create(plaintext())
     registry.get("dev")
     [admin] = fakes.admins
     [producer] = fakes.producers
