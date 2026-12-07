@@ -2,6 +2,7 @@
 
 from typing import Annotated
 
+from confluent_kafka.admin import AdminClient
 from fastapi import Depends, Request
 
 from kafka_web.config.models import ClusterConfig
@@ -52,3 +53,11 @@ def open_connection(registry: ConnectionRegistry, name: str) -> ClusterConnectio
                 code="cluster_changed",
             )
     return connection
+
+
+def admin_for_cluster(name: str, registry: RegistryDep) -> AdminClient:
+    """The admin client of the cluster named in the path, through `open_connection`."""
+    return open_connection(registry, name).admin
+
+
+AdminDep = Annotated[AdminClient, Depends(admin_for_cluster)]

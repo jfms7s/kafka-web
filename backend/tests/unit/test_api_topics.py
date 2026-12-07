@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -39,13 +39,17 @@ def admin() -> FakeTopicAdmin:
 
 
 @pytest.fixture
-def client(store: ClusterStore, admin: FakeTopicAdmin) -> Iterator[TestClient]:
+def registry(store: ClusterStore, admin: FakeTopicAdmin) -> ConnectionRegistry:
     store.create(
         ClusterInput.model_validate({"name": "dev", "env": "dev", "bootstrap_servers": "b1:9092"})
     )
-    registry = ConnectionRegistry(
+    return ConnectionRegistry(
         store, admin_factory=lambda conf: admin, producer_factory=Fakes().producer
     )
+
+
+@pytest.fixture
+def client(store: ClusterStore, registry: ConnectionRegistry) -> Iterator[TestClient]:
     with TestClient(create_app(store=store, registry=registry), base_url=LOCAL) as client:
         yield client
 
@@ -110,3 +114,53 @@ def test_broker_failure_uses_the_standard_error_body(
 
     assert response.status_code == 502
     assert response.json() == {"code": "broker_unreachable", "message": "all brokers down"}
+
+
+# --- connection races (same contract as groups and publish: see `open_connection`) -------------
+
+
+@pytest.fixture
+def racing(
+    registry: ConnectionRegistry, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[int], list[Any]]:
+    def install(closed_gets: int) -> list[Any]:
+        real_get = registry.get
+        calls: list[Any] = []
+
+        def get(name: str):
+            conn = real_get(name)
+            calls.append(conn)
+            if len(calls) <= closed_gets:
+                registry.disconnect(name)
+            return conn
+
+        monkeypatch.setattr(registry, "get", get)
+        return calls
+
+    return install
+
+
+TOPIC_ROUTES = ["/api/clusters/dev/topics", "/api/clusters/dev/topics/orders.v1_x-y/config"]
+
+
+@pytest.mark.parametrize("path", TOPIC_ROUTES)
+def test_a_connection_closed_by_a_race_is_fetched_again_once(
+    client: TestClient, racing: Callable[[int], list[Any]], path: str
+) -> None:
+    calls = racing(1)
+
+    response = client.get(path)
+
+    assert response.status_code == 200
+    assert len(calls) == 2 and calls[1].closed is False
+
+
+def test_a_connection_closed_twice_is_409_cluster_changed_for_every_route(
+    client: TestClient, racing: Callable[[int], list[Any]]
+) -> None:
+    racing(10)
+
+    for path in TOPIC_ROUTES:
+        response = client.get(path)
+        assert response.status_code == 409
+        assert response.json()["code"] == "cluster_changed"
