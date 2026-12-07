@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { applyFieldError } from '../api/fieldErrors'
@@ -163,6 +163,11 @@ function FormBody({ saved }: { saved?: ClusterView }) {
   const tls = usesTls(form.protocol)
   const sasl = usesSasl(form.protocol)
   const shownFields = [...BASE_FIELDS, ...(sasl ? SASL_FIELDS : []), ...(tls ? TLS_FIELDS : [])]
+  // The fields on screen now, for a save that fails after the protocol changed under it.
+  const shownFieldsNow = useRef(shownFields)
+  useLayoutEffect(() => {
+    shownFieldsNow.current = shownFields
+  })
   const hasSavedPassword = saved?.has_sasl_password === true
   const hasSavedTruststore = editing && (saved.truststore?.length ?? 0) > 0
 
@@ -238,7 +243,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
       await (editing ? update.mutateAsync(input) : create.mutateAsync(input))
       await navigate('/')
     } catch (error) {
-      applyFieldError(error, shownFields, setErrors, toast.error)
+      applyFieldError(error, shownFieldsNow.current, setErrors, toast.error)
     }
   }
 

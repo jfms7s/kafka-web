@@ -275,6 +275,31 @@ describe('ClusterForm create', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(message)
   })
 
+  it('toasts a server error for a field hidden while the save was pending', async () => {
+    let respond!: (response: Response) => void
+    mockFetch(() => new Promise<Response>((resolve) => (respond = resolve)))
+    const user = renderForm()
+    await fillBasics(user)
+    await user.selectOptions(screen.getByLabelText('Security protocol'), 'SASL_PLAINTEXT')
+    await user.type(screen.getByLabelText('SASL username'), 'svc')
+    await user.type(screen.getByLabelText('SASL password'), 'pw')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callsTo('POST', '/api/clusters')).toHaveLength(1))
+
+    await user.selectOptions(screen.getByLabelText('Security protocol'), 'PLAINTEXT')
+    act(() =>
+      respond(
+        Response.json(
+          { code: 'validation_failed', message: 'SASL password is wrong', field: 'sasl_password' },
+          { status: 422 },
+        ),
+      ),
+    )
+    expect(await screen.findByRole('alert')).toHaveTextContent('SASL password is wrong')
+    await user.selectOptions(screen.getByLabelText('Security protocol'), 'SASL_PLAINTEXT')
+    expect(screen.getByLabelText('SASL password')).not.toHaveAccessibleDescription('SASL password is wrong')
+  })
+
   it('toasts an error that has no field', async () => {
     mockFetch(() =>
       Response.json({ code: 'cluster_exists', message: "Cluster 'dev' already exists" }, { status: 409 }),
