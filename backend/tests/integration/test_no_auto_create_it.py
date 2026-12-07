@@ -1,7 +1,9 @@
 """Viewing a missing topic must never create it, even on a broker that auto-creates topics.
 
-A by-name metadata request is enough to make such a broker create a topic, and GET requests are
-not origin-checked, so this would otherwise let any web page create topics on a read-only cluster.
+A by-name metadata request is enough to make such a broker create a topic unless the client sends
+`allow.auto.create.topics=false` (the app forces it on every client it creates), and GET requests
+are not origin-checked, so this would otherwise let any web page create topics on a read-only
+cluster. The topic existence checks ask by name, so this test is what guards that setting.
 """
 
 import time
@@ -13,7 +15,7 @@ from fastapi.testclient import TestClient
 
 pytestmark = pytest.mark.integration
 
-GHOSTS = {"ghost-cfg", "ghost-reset", "ghost-snap"}
+GHOSTS = {"ghost-cfg", "ghost-reset", "ghost-snap", "ghost-pub"}
 
 
 def _topic_names(bootstrap: str) -> set[str]:
@@ -44,8 +46,11 @@ def test_viewing_a_missing_topic_never_creates_it(
         json={"topic": "ghost-reset", "strategy": "latest", "confirm": "g"},
     )
     snapshot = api.get(f"/api/clusters/{auto_cluster}/topics/ghost-snap/messages")
+    publish = api.post(
+        f"/api/clusters/{auto_cluster}/topics/ghost-pub/messages", json={"value": "x"}
+    )
 
-    for response in (config, reset, snapshot):
+    for response in (config, reset, snapshot, publish):
         assert response.status_code == 404, response.text
         assert response.json()["code"] == "topic_not_found"
     time.sleep(1)  # a stray auto-creation would have happened by now

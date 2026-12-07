@@ -3,14 +3,21 @@ import time
 from typing import Any
 
 import pytest
-from confluent_kafka import OFFSET_END, KafkaError, KafkaException
+from confluent_kafka import OFFSET_END, IsolationLevel, KafkaError, KafkaException
 from pydantic import ValidationError
 
 from kafka_web.errors import BrokerError, NotFound, ValidationFailed
 from kafka_web.kafka.consumer import validate_start
 from kafka_web.services import stream as stream_service
 from kafka_web.services.stream import BoundedDropQueue, StreamParams, StreamWorker
-from tests.fakes import ErrorEvent, FakeMessage, LiveConsumers, LiveFakeConsumer, eof
+from tests.fakes import (
+    ErrorEvent,
+    FakeMessage,
+    FakeOffsetsAdmin,
+    LiveConsumers,
+    LiveFakeConsumer,
+    eof,
+)
 
 CONF = {"bootstrap.servers": "b1:9092"}
 POLL_S = 0.1
@@ -168,11 +175,15 @@ def test_queue_is_thread_safe_under_concurrent_puts_and_drains() -> None:
 
 
 def start_worker(
-    consumers: LiveConsumers, params: StreamParams | None = None, topic: str = "orders"
+    consumers: LiveConsumers,
+    params: StreamParams | None = None,
+    topic: str = "orders",
+    conf: dict[str, str] | None = None,
 ) -> tuple[StreamWorker, BoundedDropQueue, threading.Event]:
     queue, stop = BoundedDropQueue(), threading.Event()
     worker = StreamWorker(
-        CONF,
+        conf or CONF,
+        consumers.admin,
         topic,
         params or StreamParams(),
         queue,
@@ -206,7 +217,9 @@ def stopped(worker: StreamWorker, stop: threading.Event) -> None:
 
 
 def test_worker_is_a_daemon_thread() -> None:
-    worker = StreamWorker(CONF, "orders", StreamParams(), BoundedDropQueue(), threading.Event())
+    worker = StreamWorker(
+        CONF, FakeOffsetsAdmin(), "orders", StreamParams(), BoundedDropQueue(), threading.Event()
+    )
     assert worker.daemon
 
 
@@ -241,6 +254,27 @@ def test_offset_start_is_clamped_to_the_watermarks() -> None:
         stopped(worker, stop)
 
         assert consumer.assigned == [(2, expected)], offset
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({}, IsolationLevel.READ_COMMITTED),
+        ({"isolation.level": "read_uncommitted"}, IsolationLevel.READ_UNCOMMITTED),
+    ],
+)
+def test_the_high_watermark_is_looked_up_at_the_consumers_isolation_level(
+    extra: dict[str, str], expected: IsolationLevel
+) -> None:
+    consumers = LiveConsumers(marks={0: (0, 10)})
+    worker, _, stop = start_worker(
+        consumers, StreamParams(start="offset", offset=0, partition=0), conf={**CONF, **extra}
+    )
+
+    started(consumers)
+    stopped(worker, stop)
+
+    assert consumers.admin.isolation_levels == [None, expected]  # earliest, then latest
 
 
 def test_timestamp_start_waits_at_the_end_of_partitions_without_newer_messages() -> None:
@@ -319,7 +353,15 @@ def test_stop_set_before_start_never_assigns() -> None:
     consumers = LiveConsumers()
     queue, stop = BoundedDropQueue(), threading.Event()
     stop.set()
-    worker = StreamWorker(CONF, "orders", StreamParams(), queue, stop, consumer_factory=consumers)
+    worker = StreamWorker(
+        CONF,
+        consumers.admin,
+        "orders",
+        StreamParams(),
+        queue,
+        stop,
+        consumer_factory=consumers,
+    )
 
     worker.start()
     worker.join(timeout=2)
@@ -488,7 +530,9 @@ def test_a_consumer_error_returned_by_the_pre_assign_poll_ends_the_stream() -> N
 def test_confirming_a_client_error_after_a_stop_does_not_probe() -> None:
     consumer = LiveFakeConsumer(CONF)
     stop = threading.Event()
-    worker = StreamWorker(CONF, "orders", StreamParams(), BoundedDropQueue(), stop)
+    worker = StreamWorker(
+        CONF, FakeOffsetsAdmin(), "orders", StreamParams(), BoundedDropQueue(), stop
+    )
     worker._client_error = KafkaError(KafkaError._ALL_BROKERS_DOWN)
     stop.set()
 
@@ -620,7 +664,13 @@ def test_stream_consumer_never_auto_creates_topics_whatever_the_client_config() 
     stop.set()
     conf = {**CONF, "allow.auto.create.topics": "true"}
     worker = StreamWorker(
-        conf, "orders", StreamParams(), BoundedDropQueue(), stop, consumer_factory=consumers
+        conf,
+        consumers.admin,
+        "orders",
+        StreamParams(),
+        BoundedDropQueue(),
+        stop,
+        consumer_factory=consumers,
     )
 
     worker.start()

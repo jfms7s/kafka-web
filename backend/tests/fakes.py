@@ -13,13 +13,18 @@ class FakeAdmin:
         self.conf = conf
         self._fakes = fakes
         self.list_topics_timeouts: list[float | None] = []
+        self.list_topics_names: list[str | None] = []
 
-    def list_topics(self, timeout: float | None = None):
+    def list_topics(self, topic: str | None = None, timeout: float | None = None):
+        self.list_topics_names.append(topic)
         self.list_topics_timeouts.append(timeout)
         return self._fakes.on_list_topics(self)
 
     def poll(self, timeout: float | None = None) -> int:
         return 0
+
+    def list_offsets(self, specs: dict, **kwargs: Any):
+        return offsets_answer(self._fakes.marks, specs)
 
 
 class FakeProducer:
@@ -40,6 +45,8 @@ class Fakes:
         self.producers: list[FakeProducer] = []
         self._lock = threading.Lock()
         self.on_list_topics = lambda admin: object()
+        # partition -> (low, high): what `list_offsets` answers (the live stream's start lookup)
+        self.marks: dict[int, tuple[int, int]] = {0: (0, 0)}
 
     def admin(self, conf: dict[str, Any]) -> FakeAdmin:
         admin = FakeAdmin(conf, self)
@@ -52,6 +59,61 @@ class Fakes:
         with self._lock:
             self.producers.append(producer)
         return producer
+
+
+def offsets_answer(marks: dict[int, tuple[int, int]], specs: dict) -> dict:
+    """What `AdminClient.list_offsets` returns for `marks`: earliest = low, latest = high."""
+    from confluent_kafka.admin import ListOffsetsResultInfo
+
+    out = {}
+    for tp, spec in specs.items():
+        low, high = marks[tp.partition]
+        future: Future = Future()
+        offset = low if type(spec).__name__ == "EarliestSpec" else high
+        future.set_result(ListOffsetsResultInfo(offset, -1, -1))
+        out[tp] = future
+    return out
+
+
+class FakeOffsetsAdmin:
+    """Admin double that answers `list_offsets` from canned low/high watermarks.
+
+    Each request advances `clock` by `call_cost` (like a real wait would) and is recorded in
+    `requests` as (request_timeout, spec kind, partitions); `error` is raised by every request.
+    """
+
+    def __init__(
+        self,
+        marks: dict[int, tuple[int, int]] | None = None,
+        *,
+        clock: Any = None,
+        call_cost: float = 0.0,
+        error: Exception | None = None,
+    ):
+        self.marks = marks if marks is not None else {0: (0, 0)}
+        self.clock = clock
+        self.call_cost = call_cost
+        self.error = error
+        self.requests: list[tuple[float | None, str, list[int]]] = []
+        self.isolation_levels: list[Any] = []  # per request; None when not passed
+
+    def list_offsets(self, specs: dict, request_timeout: float | None = None, **kwargs: Any):
+        kinds = {type(spec).__name__ for spec in specs.values()}
+        self.isolation_levels.append(kwargs.get("isolation_level"))
+        self.requests.append(
+            (request_timeout, "+".join(sorted(kinds)), [t.partition for t in specs])
+        )
+        # The earliest and latest requests are sent together, so the pair costs one wait.
+        if self.clock is not None and "EarliestSpec" in kinds:
+            self.clock.now += self.call_cost
+        if self.error is not None:
+            raise self.error
+        return offsets_answer(self.marks, specs)
+
+    @property
+    def timeouts(self) -> list[float | None]:
+        """`request_timeout` of every request, one per spec kind (earliest, then latest)."""
+        return [timeout for timeout, _, _ in self.requests]
 
 
 def partition(pid: int, leader: int, replicas: list[int], isrs: list[int], error=None):
@@ -176,7 +238,7 @@ class FakeClock:
 
 
 class FakeConsumer:
-    """Consumer double: scripted `poll` results, canned metadata and watermarks.
+    """Consumer double: scripted `poll` results, canned metadata (`marks` fixes its partitions).
 
     `script` items are returned one per `poll`: a message (or error event), `None` for an idle
     poll, or an exception instance, which is raised. An exhausted script keeps idling. Every poll
@@ -194,7 +256,6 @@ class FakeConsumer:
         times: dict[int, int] | None = None,
         tick: float = 0.01,
         topic_error=None,
-        watermark_error: Exception | None = None,
         time_errors: dict[int, Any] | None = None,
         call_cost: float = 0.0,
     ):
@@ -207,14 +268,14 @@ class FakeConsumer:
         self.tick = tick
         self.assigned: list[tuple[int, int]] | None = None
         self.poll_timeouts: list[float] = []
+        self.consume_timeouts: list[float] = []
+        self.batch_sizes: list[int] = []
         self.metadata_timeouts: list[float | None] = []
-        self.watermark_timeouts: list[float | None] = []
         self.closed = False
         self.calls: list[str] = []
-        self.watermark_error = watermark_error
         self.topic_error = topic_error
         self.time_errors = time_errors or {}
-        self.call_cost = call_cost  # clock time each metadata/watermark/times call "takes"
+        self.call_cost = call_cost  # clock time each metadata/times call "takes"
         self.times_timeouts: list[float | None] = []
 
     def list_topics(self, topic: str | None = None, timeout: float | None = None):
@@ -230,12 +291,8 @@ class FakeConsumer:
             meta.topics = {}
         return meta
 
-    def get_watermark_offsets(self, tp, timeout: float | None = None, cached: bool = False):
-        self.watermark_timeouts.append(timeout)
-        self.clock.now += self.call_cost
-        if self.watermark_error is not None:
-            raise self.watermark_error
-        return self.marks[tp.partition]
+    def get_watermark_offsets(self, *args: Any, **kwargs: Any):
+        raise AssertionError("watermarks come from one batched admin list_offsets request")
 
     def offsets_for_times(self, tps, timeout: float | None = None):
         from types import SimpleNamespace
@@ -265,6 +322,32 @@ class FakeConsumer:
             raise item
         self.clock.now += timeout if item is None else self.tick
         return item
+
+    def consume(self, num_messages: int = 1, timeout: float = -1):
+        """A batch of up to `num_messages` scripted items, like librdkafka's `consume`.
+
+        Like librdkafka, it returns early only when the batch is full: a short batch (the script
+        idles, `None` or exhausted) costs the whole `timeout`, EOF events included. An exception
+        item is raised only when it is first in the batch; otherwise the messages before it are
+        returned at once and it is raised by the next call. `timeout=0` never waits.
+        """
+        self.calls.append("consume")
+        self.consume_timeouts.append(timeout)
+        self.batch_sizes.append(num_messages)
+        batch: list[Any] = []
+        cut_short_by_error = False
+        while len(batch) < num_messages and self.script and self.script[0] is not None:
+            if isinstance(self.script[0], BaseException):
+                if batch:
+                    cut_short_by_error = True
+                    break
+                raise self.script.pop(0)
+            batch.append(self.script.pop(0))
+        waited = 0.0 if len(batch) >= num_messages or cut_short_by_error else max(timeout, 0.0)
+        if not batch and self.script and timeout > 0:  # an idle marker: one wait with no event
+            self.script.pop(0)
+        self.clock.now += max(self.tick * len(batch), waited)
+        return batch
 
     def subscribe(self, *args: Any, **kwargs: Any) -> None:
         raise AssertionError("a browsing consumer must never subscribe")
@@ -383,6 +466,8 @@ class LiveConsumers:
         self.created: list[LiveFakeConsumer] = []
         self.consumer_kwargs = consumer_kwargs
         self.error: Exception | None = None  # raised by the factory instead of creating one
+        self.marks = consumer_kwargs.get("marks")
+        self.admin = FakeOffsetsAdmin(self.marks)  # answers the watermark lookup
 
     def __call__(self, conf: dict[str, Any]) -> LiveFakeConsumer:
         if self.error is not None:

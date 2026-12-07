@@ -10,14 +10,17 @@ below overrides the ones before it:
 4. TLS clusters only: `TLS_VERIFICATION`, so `extra` can't turn certificate checks off.
 5. Per client type: the throwaway-group consumer keys, then `FORCED`, then callbacks.
 
-Steps 1-4 produce the base dict (`base_config`); `admin_config`, `producer_config` and
-`consumer_config` apply step 5 (and the producer defaults, under the base) to it.
+Steps 1-4 produce the base dict (`base_config`); `admin_config`, `producer_config`,
+`consumer_config` and `snapshot_consumer_config` apply step 5 (and the producer defaults, under
+the base) to it.
 """
 
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from confluent_kafka import IsolationLevel
 
 from kafka_web.config.models import ClusterConfig, loads_code
 from kafka_web.kafka.timeouts import MESSAGE_TIMEOUT_MS, SOCKET_CONNECTION_SETUP_TIMEOUT_MS
@@ -31,6 +34,11 @@ PRODUCER_DEFAULTS = {"message.timeout.ms": MESSAGE_TIMEOUT_MS}
 # clusters included), and a topic deleted between publish's existence check and produce() would
 # be silently re-created.
 FORCED = {"allow.auto.create.topics": "false"}
+# Snapshot consumers only: a snapshot reads about `count` messages and stops, so librdkafka must not
+# prefetch its defaults (100,000 messages, 64 MiB per partition) from every partition. The queue
+# minimum follows `count` (never below SNAPSHOT_MIN_QUEUED_MESSAGES); the byte cap is per client.
+SNAPSHOT_MIN_QUEUED_MESSAGES = 1_000
+SNAPSHOT_QUEUED_MAX_KBYTES = 4_096
 # Forced over `extra` on TLS clusters (step 4).
 TLS_VERIFICATION = {
     "enable.ssl.certificate.verification": "true",
@@ -105,3 +113,22 @@ def consumer_config(
     if error_cb is not None:
         conf["error_cb"] = error_cb
     return conf
+
+
+def consumer_isolation_level(conf: dict[str, Any]) -> IsolationLevel:
+    """The isolation level a consumer built from `conf` reads at (librdkafka's default:
+    read_committed), so offsets looked up for it through the admin client agree with what it
+    can actually fetch."""
+    level = str(conf.get("isolation.level", "read_committed")).strip().lower()
+    if level == "read_uncommitted":
+        return IsolationLevel.READ_UNCOMMITTED
+    return IsolationLevel.READ_COMMITTED
+
+
+def snapshot_consumer_config(base: dict[str, str], *, count: int) -> dict[str, Any]:
+    """`consumer_config` for a snapshot of `count` messages, with the prefetch queue bounded."""
+    return {
+        **consumer_config(base, partition_eof=True),
+        "queued.min.messages": str(max(count, SNAPSHOT_MIN_QUEUED_MESSAGES)),
+        "queued.max.messages.kbytes": str(SNAPSHOT_QUEUED_MAX_KBYTES),
+    }

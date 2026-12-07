@@ -22,6 +22,7 @@ from confluent_kafka.admin import AdminClient, ConsumerGroupDescription, OffsetS
 
 from kafka_web.errors import AppError, BrokerError, Conflict, NotFound, ValidationFailed
 from kafka_web.kafka.errors import kafka_error_of, map_kafka_exception, mapped_kafka_call
+from kafka_web.kafka.list_offsets import list_offsets
 from kafka_web.kafka.timeouts import ADMIN_CALL_S
 from kafka_web.kafka.topic_lookup import topic_partition_ids
 
@@ -203,30 +204,11 @@ def _committed_offsets(
     return _run_group_request(fetch, timeout)
 
 
-def _list_offsets(
-    admin: AdminClient, specs: dict[tuple[str, int], OffsetSpec], timeout: float
-) -> dict[tuple[str, int], int | AppError]:
-    """Partition → resolved offset, or the (mapped) error for that partition."""
-    if not specs:
-        return {}
-    request = {TopicPartition(t, p): spec for (t, p), spec in specs.items()}
-    futures = mapped_kafka_call(lambda: admin.list_offsets(request, request_timeout=timeout))
-    out: dict[tuple[str, int], int | AppError] = {}
-    for tp, future in futures.items():
-        try:
-            out[(tp.topic, tp.partition)] = mapped_kafka_call(
-                lambda future=future: future.result(timeout=timeout).offset
-            )
-        except AppError as exc:
-            out[(tp.topic, tp.partition)] = exc
-    return out
-
-
 def _offset_views(
     admin: AdminClient, committed: dict[tuple[str, int], int], timeout: float
 ) -> list[OffsetView]:
     """Committed offsets with the partitions' end offsets and the resulting lag."""
-    ends = _list_offsets(admin, {key: OffsetSpec.latest() for key in committed}, timeout)
+    ends = list_offsets(admin, {key: OffsetSpec.latest() for key in committed}, timeout)
     views = []
     for (topic, partition), offset in sorted(committed.items()):
         end = ends[(topic, partition)]
@@ -270,7 +252,7 @@ def describe_group(
 def _resolved(
     admin: AdminClient, topic: str, spec_by_partition: dict[int, OffsetSpec], timeout: float
 ) -> dict[int, int]:
-    results = _list_offsets(
+    results = list_offsets(
         admin, {(topic, p): spec for p, spec in spec_by_partition.items()}, timeout
     )
     offsets: dict[int, int] = {}

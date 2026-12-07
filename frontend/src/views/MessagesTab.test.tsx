@@ -369,6 +369,22 @@ describe('MessagesTab results', () => {
     expect(screen.queryByText('beta')).not.toBeInTheDocument()
   })
 
+  it('matches a key-only and a value-only substring, ignoring case, and re-filters a new result', async () => {
+    const user = setup()
+    await fetchMessages(user)
+
+    await user.type(screen.getByLabelText('Filter messages'), 'BET')
+    expect(screen.getByText('1 of 3 messages')).toBeInTheDocument()
+    expect(screen.getByText('beta')).toBeInTheDocument()
+    expect(screen.queryByText('alpha')).not.toBeInTheDocument()
+
+    await user.clear(screen.getByLabelText('Filter messages'))
+    await user.type(screen.getByLabelText('Filter messages'), '"A":')
+    expect(screen.getByText('1 of 3 messages')).toBeInTheDocument()
+    expect(screen.getByText('alpha')).toBeInTheDocument()
+    expect(screen.queryByText('beta')).not.toBeInTheDocument()
+  })
+
   it('says so when the filter matches nothing and when nothing was returned', async () => {
     const user = setup()
     await fetchMessages(user)

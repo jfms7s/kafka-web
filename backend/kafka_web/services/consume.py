@@ -12,9 +12,10 @@ from collections.abc import Callable
 from typing import Any
 
 from confluent_kafka import Consumer, KafkaError, TopicPartition
+from confluent_kafka.admin import AdminClient
 from pydantic import BaseModel, Field
 
-from kafka_web.kafka.client_config import consumer_config
+from kafka_web.kafka.client_config import consumer_isolation_level, snapshot_consumer_config
 from kafka_web.kafka.consumer import (
     SETUP_BUDGET_S,
     Budget,
@@ -34,7 +35,8 @@ from kafka_web.services.offsets import (
     plan_start_offsets,
 )
 
-POLL_SLICE_S = 0.5  # longest single poll: keeps the deadline check responsive
+POLL_SLICE_S = 0.5  # longest single wait: keeps the deadline check responsive
+BATCH_SIZE = 500  # most messages one loop turn takes (one `poll()`, then one `consume()` drain)
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +61,7 @@ def _poll_until_done(
     limit: int | None,
     budget: Budget,
 ) -> list[MessageView]:
-    """Poll until `limit` messages, the deadline, or every planned partition reached its end."""
+    """Consume batches until `limit`, the deadline, or every planned partition is at its end."""
     positions = dict(start_offsets)  # partition -> next offset to be read
     collected: list[MessageView] = []
     while (limit is None or len(collected) < limit) and not is_done(positions, ends):
@@ -67,51 +69,70 @@ def _poll_until_done(
         if remaining <= 0:
             break
         wait = min(POLL_SLICE_S, remaining)
-        msg = mapped_kafka_call(lambda wait=wait: consumer.poll(wait))
-        if msg is None:
+        # Never ask for more than the cap still allows, so a batch can't overshoot `limit`.
+        batch = BATCH_SIZE if limit is None else min(limit - len(collected), BATCH_SIZE)
+        # `consume()` returns only when the batch is full or its timeout expires, never on a
+        # partition EOF, so a read that ends short of `batch` would wait out the whole slice.
+        # Block with `poll()` (which returns on the first event, EOF included), then take what
+        # is already queued without waiting.
+        first = mapped_kafka_call(lambda wait=wait: consumer.poll(wait))
+        if first is None:
             continue
-        partition = msg.partition()
-        err = msg.error()
-        if err is not None:
-            if err.code() != KafkaError._PARTITION_EOF:
-                raise map_kafka_exception(err)
-            # EOF: the partition's log is fully read. Offsets that are never delivered as
-            # messages (transaction markers, compaction gaps) would otherwise stall us.
-            if partition in ends:
-                positions[partition] = max(positions[partition], ends[partition])
-            continue
-        offset = msg.offset()
-        if partition not in ends:
-            continue
-        positions[partition] = max(positions[partition], offset + 1)
-        if offset < ends[partition]:
-            collected.append(to_message_view(msg))
+        received = [first]
+        if batch > 1:
+            received += mapped_kafka_call(
+                lambda batch=batch: consumer.consume(num_messages=batch - 1, timeout=0)
+            )
+        for msg in received:
+            partition = msg.partition()
+            err = msg.error()
+            if err is not None:
+                if err.code() != KafkaError._PARTITION_EOF:
+                    raise map_kafka_exception(err)
+                # EOF: the partition's log is fully read. Offsets that are never delivered as
+                # messages (transaction markers, compaction gaps) would otherwise stall us.
+                if partition in ends:
+                    positions[partition] = max(positions[partition], ends[partition])
+                continue
+            offset = msg.offset()
+            if partition not in ends:
+                continue
+            positions[partition] = max(positions[partition], offset + 1)
+            if offset < ends[partition]:
+                collected.append(to_message_view(msg))
     return collected
 
 
 def consume_snapshot(
     client_config: dict[str, str],
+    admin: AdminClient,
     topic: str,
     params: SnapshotParams,
     consumer_factory: Callable[[dict[str, Any]], Consumer] = Consumer,
     clock: Callable[[], float] = time.monotonic,
 ) -> list[MessageView]:
     validate_start(params)
-    conf = consumer_config(client_config, partition_eof=True)
+    conf = snapshot_consumer_config(client_config, count=params.count)
     consumer = mapped_kafka_call(lambda: consumer_factory(conf))
     try:
-        return _snapshot(consumer, topic, params, clock)
+        return _snapshot(consumer, conf, admin, topic, params, clock)
     finally:
         with contextlib.suppress(Exception):  # a failing close must not mask the real outcome
             consumer.close()
 
 
 def _snapshot(
-    consumer: Consumer, topic: str, params: SnapshotParams, clock: Callable[[], float]
+    consumer: Consumer,
+    consumer_conf: dict[str, Any],
+    admin: AdminClient,
+    topic: str,
+    params: SnapshotParams,
+    clock: Callable[[], float],
 ) -> list[MessageView]:
     setup = Budget(SETUP_BUDGET_S, clock)
     partitions = partition_ids(consumer, topic, params.partition, setup)
-    watermarks = fetch_watermarks(consumer, topic, partitions, setup)
+    isolation = consumer_isolation_level(consumer_conf)
+    watermarks = fetch_watermarks(admin, topic, partitions, setup, isolation)
     lookup = None
     if params.start == "timestamp":
         assert params.timestamp is not None  # validate_start

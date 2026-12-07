@@ -1,4 +1,4 @@
-"""Existence checks for a topic that never ask the brokers about one topic by name."""
+"""Existence checks for a topic: one Metadata request for that name, never the full listing."""
 
 from typing import Any
 
@@ -12,13 +12,16 @@ from kafka_web.kafka.timeouts import ADMIN_CALL_S
 def find_topic(admin: Any, topic: str, timeout: float = ADMIN_CALL_S) -> TopicMetadata:
     """Metadata of `topic`; 404 `topic_not_found` if the cluster has no such topic.
 
-    Looks the topic up in the full listing, never by asking the brokers about that one name: a
-    broker with `auto.create.topics.enable` may create a topic that is merely asked about, and
-    viewing, publishing or resetting must never create one (a read-only cluster included). The
-    throwaway consumers' `kafka/consumer.partition_ids` is the documented exception: it asks by
-    name and relies on the forced `allow.auto.create.topics=false` (its docstring says why).
+    Asks the brokers about that one name instead of listing every topic (a multi-megabyte answer
+    on a large cluster). A broker with `auto.create.topics.enable` creates a topic that a client
+    merely asks about, unless the client says it must not: the admin client sends
+    `allow.auto.create.topics=false` because `admin_config` forces it (`FORCED` in
+    `kafka/client_config.py`), and that setting, not the shape of the request, is what keeps
+    viewing, publishing or resetting from creating a topic (a read-only cluster included). Drop
+    that key and this call must go back to the full listing. `kafka/consumer.partition_ids` relies
+    on the same rule for the throwaway consumers.
     """
-    metadata = mapped_kafka_call(lambda: admin.list_topics(timeout=timeout))
+    metadata = mapped_kafka_call(lambda: admin.list_topics(topic, timeout=timeout))
     found = metadata.topics.get(topic)
     if found is None:
         raise NotFound(f"Topic {topic!r} does not exist", code="topic_not_found")

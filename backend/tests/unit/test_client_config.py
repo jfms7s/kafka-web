@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from confluent_kafka import IsolationLevel
 
 from kafka_web.config.models import ClusterConfig
 from kafka_web.kafka.client_config import (
@@ -8,7 +9,9 @@ from kafka_web.kafka.client_config import (
     base_config,
     build_client_config,
     consumer_config,
+    consumer_isolation_level,
     producer_config,
+    snapshot_consumer_config,
 )
 
 
@@ -147,7 +150,7 @@ def _on_error(err) -> None:
 CLIENT_BUILDERS = {
     "admin": lambda base: admin_config(base, error_cb=_on_error),
     "producer": producer_config,
-    "snapshot consumer": lambda base: consumer_config(base, partition_eof=True),
+    "snapshot consumer": lambda base: snapshot_consumer_config(base, count=100),
     "stream consumer": lambda base: consumer_config(base, partition_eof=False, error_cb=_on_error),
 }
 
@@ -185,3 +188,30 @@ def test_consumer_config_has_throwaway_group_keys_over_base(partition_eof):
     assert conf["auto.offset.reset"] == "earliest"
     assert conf["enable.partition.eof"] == ("true" if partition_eof else "false")
     assert "error_cb" not in conf
+
+
+def test_snapshot_consumer_config_bounds_prefetch_and_the_stream_consumer_does_not():
+    base = {"bootstrap.servers": "b1:9092", "queued.min.messages": "7"}
+    small = snapshot_consumer_config(base, count=10)
+    big = snapshot_consumer_config(base, count=5_000)
+    assert small["queued.min.messages"] == "1000"
+    assert big["queued.min.messages"] == "5000"
+    assert small["queued.max.messages.kbytes"] == "4096"
+    assert small["enable.partition.eof"] == "true"
+    stream = consumer_config(base, partition_eof=False)
+    assert "queued.max.messages.kbytes" not in stream
+    assert stream["queued.min.messages"] == "7"  # only the user's own setting
+
+
+@pytest.mark.parametrize(
+    ("conf", "expected"),
+    [
+        ({}, IsolationLevel.READ_COMMITTED),
+        ({"isolation.level": "read_committed"}, IsolationLevel.READ_COMMITTED),
+        ({"isolation.level": "read_uncommitted"}, IsolationLevel.READ_UNCOMMITTED),
+    ],
+)
+def test_consumer_isolation_level_follows_the_config_and_defaults_to_read_committed(
+    conf: dict[str, str], expected: IsolationLevel
+) -> None:
+    assert consumer_isolation_level(conf) == expected
