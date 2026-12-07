@@ -9,7 +9,7 @@ export type SnapshotQuery = NonNullable<
   paths['/api/clusters/{name}/topics/{topic}/messages']['get']['parameters']['query']
 >
 
-/** Snapshot bounds (backend `SnapshotParams`); `openapi.json` is checked against them in a test. */
+/** Snapshot bounds (backend `SnapshotRequest`); `openapi.json` is checked against them in a test. */
 export const SNAPSHOT_MAX_COUNT = 10000
 export const SNAPSHOT_MAX_TIMEOUT_S = 60
 
