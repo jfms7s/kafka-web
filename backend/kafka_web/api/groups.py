@@ -76,7 +76,14 @@ class CreateGroupRequest(BaseModel):
     @field_validator("group_id")
     @classmethod
     def _addressable(cls, group_id: str) -> str:
-        """Refuse ids the group routes could never reach again (`{group}` is one path segment)."""
+        """Refuse blank or padded ids (the UI trims them) and ids the group routes could never
+        reach again (`{group}` is one path segment)."""
+        if not group_id.strip():
+            raise ValidationFailed("group_id: must not be blank", field="group_id")
+        if group_id != group_id.strip():
+            raise ValidationFailed(
+                "group_id: must not start or end with whitespace", field="group_id"
+            )
         if "/" in group_id:
             raise ValidationFailed("group_id: must not contain '/'", field="group_id")
         if group_id in (".", ".."):
