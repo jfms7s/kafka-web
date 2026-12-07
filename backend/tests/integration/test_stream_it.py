@@ -148,6 +148,32 @@ def test_timestamp_replays_older_messages_then_stop_closes(
     assert [g.group_id for g in groups.valid if g.group_id.startswith("kafka-web-")] == []
 
 
+def test_a_timestamp_replay_of_thousands_of_messages_delivers_every_key(
+    open_stream: Callable[..., Frames], producer: Producer, topic_factory: Callable[..., str]
+) -> None:
+    """The queue holds 1,000: a replay pauses the consumer instead of dropping the backlog."""
+    topic = topic_factory(partitions=3)
+    keys = [f"r{i}" for i in range(3000)]
+    produce(producer, topic, keys, timestamp=BASE_TS)
+
+    frames = open_stream(topic, start="timestamp", timestamp=BASE_TS)
+    seen: list[str] = []
+    dropped = 0
+    deadline = time.monotonic() + 60
+    while len(set(seen)) < len(keys) and (left := deadline - time.monotonic()) > 0:
+        frame = frames.next(left)
+        if frame is not None and frame["type"] == "messages":
+            seen += [m["key"]["data"] for m in frame["items"]]
+        elif frame is not None and frame["type"] == "dropped":
+            dropped += frame["count"]
+
+    assert set(seen) == set(keys)
+    assert len(seen) == len(keys)
+    assert dropped == 0
+    frames.send("stop")
+    assert frames.wait_closed(timeout=5) == 1000
+
+
 def test_unknown_topic_sends_an_error_frame(open_stream: Callable[..., Frames]) -> None:
     frames = open_stream("it-does-not-exist")
 

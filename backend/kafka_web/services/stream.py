@@ -1,4 +1,7 @@
-"""Live streaming (spec §4): a consumer thread feeding a bounded, drop-oldest queue.
+"""Live streaming (spec §4): a consumer thread feeding a bounded queue.
+
+A `latest` tail drops the oldest messages under pressure; a replay (`offset`, `timestamp`) pauses
+the consumer instead, so it delivers every message at the rate the browser takes them.
 
 The worker owns a throwaway-group consumer (same footprint rules as snapshot reads: `assign()`
 only, never subscribe or commit) and polls until its stop event is set, queueing raw messages.
@@ -44,6 +47,13 @@ QUEUE_SIZE = 1000
 # of up to ~64 KiB, so ordinary topics never hit it.
 QUEUE_MAX_BYTES = 64 * 1024 * 1024
 POLL_INTERVAL_S = 0.5
+# While a replay is paused, polling keeps serving callbacks and the stop event but also notices
+# the drainer catching up, so it must not wait a whole POLL_INTERVAL_S per check.
+PAUSED_POLL_S = 0.05
+# A replay pauses when the queue reaches its bounds and resumes below half of both. Messages
+# librdkafka had already fetched can still come out of `poll()` while paused: they are kept (not
+# evicting) up to this multiple of the bounds, and only beyond that does the oldest get dropped.
+PAUSED_OVERSHOOT = 2
 # Setup calls (metadata, watermarks, offsets-for-times) share SETUP_BUDGET_S, but each attempt
 # waits at most SETUP_SLICE_S and timed-out attempts are retried: between slices the stop event
 # is checked, so a client leaving during a slow setup is honoured within about a second.
@@ -115,7 +125,7 @@ class BoundedDropQueue[T]:
     A single item over `max_bytes` is still kept, alone: the newest item is never dropped.
 
     The worker queues raw consumer messages: decoding is left to whoever drains, so the messages
-    dropped on overflow (most of them, when replaying a backlog) are never decoded.
+    dropped on overflow (most of a `latest` tail's backlog under pressure) are never decoded.
     """
 
     def __init__(
@@ -132,16 +142,28 @@ class BoundedDropQueue[T]:
         self._dropped = 0
         self._lock = threading.Lock()
 
-    def put(self, item: T) -> None:
+    def put(self, item: T, overshoot: int = 1) -> None:
+        """Queue `item`, dropping the oldest while a bound times `overshoot` would be exceeded."""
         size = self._size_of(item)
         with self._lock:
             while self._items and (
-                len(self._items) >= self._maxsize or self._bytes + size > self._max_bytes
+                len(self._items) >= self._maxsize * overshoot
+                or self._bytes + size > self._max_bytes * overshoot
             ):
                 self._bytes -= self._items.popleft()[1]
                 self._dropped += 1
             self._items.append((item, size))
             self._bytes += size
+
+    def at_bound(self) -> bool:
+        """Whether the queue holds as many items or bytes as it is bounded to."""
+        with self._lock:
+            return len(self._items) >= self._maxsize or self._bytes >= self._max_bytes
+
+    def below_half(self) -> bool:
+        """Whether both the item count and the bytes are under half of their bounds."""
+        with self._lock:
+            return len(self._items) * 2 < self._maxsize and self._bytes * 2 < self._max_bytes
 
     def drain(self, max_items: int = 100) -> tuple[list[T], int]:
         """Up to `max_items` oldest items, and how many were dropped since the last drain."""
@@ -179,6 +201,8 @@ class StreamWorker(threading.Thread):
         self._poll_interval = poll_interval
         self.error: AppError | None = None
         self._client_error: KafkaError | None = None  # first fatal error_cb report
+        self._assignment: list[TopicPartition] = []
+        self._paused = False
 
     def run(self) -> None:
         try:
@@ -256,6 +280,7 @@ class StreamWorker(threading.Thread):
             raise map_kafka_exception(err)
         self._client_error = None
         mapped_kafka_call(lambda: consumer.assign(tps))
+        self._assignment = tps
         return True
 
     def _retrying[T](self, call: Callable[[Budget], T], budget: _SlicedBudget) -> T:
@@ -295,14 +320,31 @@ class StreamWorker(threading.Thread):
         raise map_kafka_exception(error)
 
     def _poll(self, consumer: Consumer) -> None:
+        replay = self._params.start != "latest"
         while not self.stop_event.is_set():
-            msg = mapped_kafka_call(lambda: consumer.poll(self._poll_interval))
+            wait = min(self._poll_interval, PAUSED_POLL_S) if self._paused else self._poll_interval
+            msg = mapped_kafka_call(lambda wait=wait: consumer.poll(wait))
             if self._client_error is not None:  # reported to the error_cb during that poll
                 self._confirm_client_error(consumer)
-            if msg is None:
-                continue
-            err = msg.error()  # a per-partition consumer error (unknown topic, ACL, ...)
-            if err is None:
-                self.queue.put(msg)
-            elif err.code() != KafkaError._PARTITION_EOF:
-                raise map_kafka_exception(err)
+            if msg is not None:
+                err = msg.error()  # a per-partition consumer error (unknown topic, ACL, ...)
+                if err is None:
+                    # A replay never evicts at the bound (it pauses instead); it only does so
+                    # at the overshoot cap, for what a paused consumer still hands out.
+                    self.queue.put(msg, PAUSED_OVERSHOOT if replay else 1)
+                elif err.code() != KafkaError._PARTITION_EOF:
+                    raise map_kafka_exception(err)
+            if replay:
+                self._apply_backpressure(consumer)
+
+    def _apply_backpressure(self, consumer: Consumer) -> None:
+        """Pause the fetch while the queue is at its bound; resume once it is below half.
+
+        Only ever called on the worker thread, which owns the consumer.
+        """
+        if not self._paused and self.queue.at_bound():
+            mapped_kafka_call(lambda: consumer.pause(self._assignment))
+            self._paused = True
+        elif self._paused and self.queue.below_half():
+            mapped_kafka_call(lambda: consumer.resume(self._assignment))
+            self._paused = False

@@ -368,6 +368,10 @@ class ErrorEvent:
         self.err = err
 
 
+def _thread_name() -> str:
+    return threading.current_thread().name
+
+
 class LiveFakeConsumer(FakeConsumer):
     """FakeConsumer for a consumer thread: `poll` really waits, so an idle loop does not spin.
 
@@ -387,6 +391,7 @@ class LiveFakeConsumer(FakeConsumer):
         failing_metadata_calls: int = 0,
         setup_errors: list[Any] | None = None,
         unassigned_poll_message: Any = None,
+        paused_leak: int = 0,
         **kwargs: Any,
     ):
         super().__init__(conf, clock=FakeClock(), **kwargs)
@@ -401,6 +406,14 @@ class LiveFakeConsumer(FakeConsumer):
         self.failing_metadata_calls = failing_metadata_calls
         self.metadata_call_times: list[float] = []
         self._inbox: queue.Queue[Any] = queue.Queue()
+        # pause/resume are recorded with the calling thread. A paused consumer delivers nothing
+        # (its messages stay in the inbox), except `paused_leak` messages that librdkafka had
+        # already fetched, handed out by the polls after each pause.
+        self.pause_calls: list[tuple[list[tuple[str, int]], str]] = []
+        self.resume_calls: list[tuple[list[tuple[str, int]], str]] = []
+        self.paused = False
+        self._paused_leak = paused_leak
+        self._leak_left = 0
         self.assigned_event = threading.Event()
         self.closed_event = threading.Event()
 
@@ -434,6 +447,21 @@ class LiveFakeConsumer(FakeConsumer):
         super().assign(tps)
         self.assigned_event.set()
 
+    def _inbox_head_is_an_error(self) -> bool:
+        with self._inbox.mutex:
+            head = self._inbox.queue[0] if self._inbox.queue else None
+        return isinstance(head, (BaseException, ErrorEvent))
+
+    def pause(self, tps) -> None:
+        self.calls.append("pause")
+        self.pause_calls.append(([(tp.topic, tp.partition) for tp in tps], _thread_name()))
+        self.paused, self._leak_left = True, self._paused_leak
+
+    def resume(self, tps) -> None:
+        self.calls.append("resume")
+        self.resume_calls.append(([(tp.topic, tp.partition) for tp in tps], _thread_name()))
+        self.paused = False
+
     def poll(self, timeout: float | None = None):
         self.calls.append("poll")
         assert timeout is not None
@@ -443,10 +471,15 @@ class LiveFakeConsumer(FakeConsumer):
         if self.assigned is None:  # nothing assigned: no message can arrive yet
             msg, self._unassigned_poll_message = self._unassigned_poll_message, None
             return msg
+        if self.paused and self._leak_left <= 0 and not self._inbox_head_is_an_error():
+            threading.Event().wait(timeout)  # paused: messages stay put, errors still arrive
+            return None
         try:
             item = self._inbox.get(timeout=timeout)
         except queue.Empty:
             return None
+        if self.paused and not isinstance(item, (BaseException, ErrorEvent)):
+            self._leak_left -= 1
         if isinstance(item, BaseException):
             raise item
         if isinstance(item, ErrorEvent):
