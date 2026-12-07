@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { focusableIn } from './focusable'
 
 interface Props {
   open: boolean
@@ -15,17 +16,13 @@ interface Props {
   children?: ReactNode
 }
 
-const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
-  'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-
 /**
  * Keep Tab inside the dialog: from the last control it goes to the first, Shift+Tab from the first
  * to the last, and from anywhere outside the controls (the page, or the dialog itself after a click
  * on its text) to the first or last control.
  */
 function trapTab(event: KeyboardEvent, dialog: HTMLElement) {
-  const focusable = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)]
+  const focusable = focusableIn(dialog)
   if (focusable.length === 0) return
   const first = focusable[0]
   const last = focusable[focusable.length - 1]
