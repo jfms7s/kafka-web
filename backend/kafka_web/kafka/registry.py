@@ -208,8 +208,11 @@ class ConnectionRegistry:
 
     # --- configuration ------------------------------------------------------------------------
 
-    def client_config(self, name: str) -> dict[str, str]:
-        """Resolved librdkafka config of a saved cluster; does not open a connection."""
+    def _client_config(self, name: str) -> dict[str, str]:
+        """Resolved librdkafka config of a saved cluster, read from the store at connect time.
+
+        Only `_open` calls it: every other view takes the config from the open connection, so
+        they all see the settings the cluster was connected with."""
         cfg = self._store.get(name)
         usability = self._store.usability(cfg)
         if not usability.usable:
@@ -254,7 +257,7 @@ class ConnectionRegistry:
         del attempt  # the error's traceback holds this frame too: no cycle through it either
 
     def _open(self, name: str) -> ClusterConnection:
-        conf = self.client_config(name)
+        conf = self._client_config(name)
         admin = self._connected_admin(conf)
         producer = mapped_kafka_call(lambda: self._producer_factory(producer_config(conf)))
         return ClusterConnection(
