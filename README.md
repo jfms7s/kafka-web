@@ -21,7 +21,7 @@ Not goals: Schema Registry / Avro / Protobuf, topic create/delete, ACLs, multi-u
 ## Prerequisites
 
 - [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 and the backend dependencies)
-- Node 20 and npm
+- Node 24 (the version in `.nvmrc`) and npm
 - A working OS keyring (Secret Service / GNOME Keyring / KWallet on Linux, Keychain on macOS). Needed
   as soon as you save a cluster with a SASL password.
 - podman (or Docker) only for the dev Kafka stack and the integration tests
