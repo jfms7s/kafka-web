@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import type { KeyboardEvent, ReactNode } from 'react'
+import type { ReactNode } from 'react'
 
 interface Props {
   open: boolean
@@ -19,16 +19,24 @@ const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
   'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
-/** Tab from the last control goes to the first, Shift+Tab from the first to the last. */
-function trapTab(event: KeyboardEvent<HTMLElement>) {
-  const focusable = [...event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE)]
+/**
+ * Keep Tab inside the dialog: from the last control it goes to the first, Shift+Tab from the first
+ * to the last, and from anywhere outside the controls (the page, or the dialog itself after a click
+ * on its text) to the first or last control.
+ */
+function trapTab(event: KeyboardEvent, dialog: HTMLElement) {
+  const focusable = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)]
   if (focusable.length === 0) return
   const first = focusable[0]
   const last = focusable[focusable.length - 1]
-  if (event.shiftKey && document.activeElement === first) {
+  const active = document.activeElement
+  if (active === dialog || !dialog.contains(active)) {
+    event.preventDefault()
+    ;(event.shiftKey ? last : first).focus()
+  } else if (event.shiftKey && active === first) {
     event.preventDefault()
     last.focus()
-  } else if (!event.shiftKey && document.activeElement === last) {
+  } else if (!event.shiftKey && active === last) {
     event.preventDefault()
     first.focus()
   }
@@ -66,6 +74,15 @@ function Dialog({
     }
   }, [opener])
 
+  // Listen on the document, not the dialog, so Tab is caught even when focus has left the dialog.
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Tab' && dialogRef.current) trapTab(event, dialogRef.current)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [])
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
       <div
@@ -73,10 +90,11 @@ function Dialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="w-full max-w-md rounded-lg bg-white p-6 shadow-xl"
+        // Focusable from a click (not from Tab), so a click on the dialog's text keeps focus in it.
+        tabIndex={-1}
+        className="w-full max-w-md rounded-lg bg-white p-6 shadow-xl focus:outline-hidden"
         onKeyDown={(e) => {
           if (e.key === 'Escape') onCancel()
-          else if (e.key === 'Tab') trapTab(e)
         }}
       >
         <h2 id={titleId} className="text-lg font-semibold text-slate-900">

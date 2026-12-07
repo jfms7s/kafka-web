@@ -86,6 +86,37 @@ describe('ConfirmDialog', () => {
     expect(input).toHaveFocus()
   })
 
+  it('pulls Tab back into the dialog when focus has left it for the page', async () => {
+    const { user } = setupWithOpener()
+    await user.click(screen.getByRole('button', { name: 'Delete stg-eu' }))
+    ;(document.activeElement as HTMLElement).blur()
+    expect(document.body).toHaveFocus()
+
+    await user.tab()
+    expect(screen.getByLabelText(/type .* to confirm/i)).toHaveFocus()
+    ;(document.activeElement as HTMLElement).blur()
+    await user.tab({ shift: true })
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+  })
+
+  it('keeps Tab inside the dialog after a click on its text', async () => {
+    const { user } = setupWithOpener()
+    await user.click(screen.getByRole('button', { name: 'Delete stg-eu' }))
+    await user.click(screen.getByText('This removes the cluster.'))
+    expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement)
+
+    await user.tab()
+    expect(screen.getByLabelText(/type .* to confirm/i)).toHaveFocus()
+  })
+
+  it('still cancels on Escape after a click on its text', async () => {
+    const { user } = setupWithOpener()
+    await user.click(screen.getByRole('button', { name: 'Delete stg-eu' }))
+    await user.click(screen.getByText('This removes the cluster.'))
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
   it.each([
     ['Cancel', (user: User) => user.click(screen.getByRole('button', { name: 'Cancel' }))],
     ['Escape', (user: User) => user.keyboard('{Escape}')],
