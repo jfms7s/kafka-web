@@ -166,8 +166,8 @@ runs `scripts/check.sh`, the other the integration suite against the runner's Do
 integration tests need a container engine of your own.
 
 Integration tests start Kafka containers (`apache/kafka:3.9.1` by default, see below) through
-Testcontainers and need a container
-engine API. On Fedora with rootless podman, enable the socket once:
+Testcontainers and need a container engine API. On Fedora with rootless podman, enable the socket
+once:
 
 ```bash
 systemctl --user enable --now podman.socket
