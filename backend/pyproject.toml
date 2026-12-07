@@ -56,7 +56,6 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28.1",
     "httpx2>=2.13.1",
     "mutmut==3.10.0",
     "pytest>=9.1.1",
