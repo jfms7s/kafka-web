@@ -899,3 +899,16 @@ def test_config_dir_on_a_read_only_filesystem_is_config_file_invalid(
     assert str(root) in exc.value.message
     assert "read-only file system" in exc.value.message
     assert "KAFKA_WEB_CONFIG_DIR" in exc.value.message
+
+
+def test_list_entry_with_non_allowed_extra_key_still_loads(store: ClusterStore, root: Path):
+    write_yaml(
+        root,
+        "clusters:\n"
+        "  - name: dev\n"
+        "    env: dev\n"
+        "    bootstrap_servers: 'b:1'\n"
+        "    extra: {queued.min.messages: '5', fetch.max.bytes: '1'}\n",
+    )
+    [cluster] = store.list()
+    assert cluster.extra == {"queued.min.messages": "5", "fetch.max.bytes": "1"}

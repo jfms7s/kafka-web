@@ -223,6 +223,13 @@ describe('ClusterForm create', () => {
     expect((await bodyOf(callsTo('POST', '/api/clusters')[0])).truststore_base64).toBe('QUJD')
   })
 
+  it('lists the allowed extra keys as a hint under the field', () => {
+    renderForm()
+    expect(screen.getByLabelText(/Extra properties/)).toHaveAccessibleDescription(
+      /Allowed keys: client\.rack, debug, isolation\.level.*reconnect\.backoff\.max\.ms/,
+    )
+  })
+
   it('sends SASL credentials and parsed extra properties', async () => {
     const user = renderForm()
     await fillBasics(user)
@@ -230,14 +237,14 @@ describe('ClusterForm create', () => {
     await user.selectOptions(screen.getByLabelText('SASL mechanism'), 'SCRAM-SHA-256')
     await user.type(screen.getByLabelText('SASL username'), 'svc')
     await user.type(screen.getByLabelText('SASL password'), 'pw')
-    await user.type(screen.getByLabelText(/Extra properties/), 'client.id=kw{enter}  fetch.max.bytes = 10')
+    await user.type(screen.getByLabelText(/Extra properties/), 'client.rack=kw{enter}  fetch.max.bytes = 10')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(callsTo('POST', '/api/clusters')).toHaveLength(1))
     expect(await bodyOf(callsTo('POST', '/api/clusters')[0])).toMatchObject({
       sasl_mechanism: 'SCRAM-SHA-256',
       sasl_username: 'svc',
       sasl_password: 'pw',
-      extra: { 'client.id': 'kw', 'fetch.max.bytes': '10' },
+      extra: { 'client.rack': 'kw', 'fetch.max.bytes': '10' },
     })
   })
 

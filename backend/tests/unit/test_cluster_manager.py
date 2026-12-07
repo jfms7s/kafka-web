@@ -66,7 +66,7 @@ def sasl_ssl(certs: CertBundle, name: str = "stg", **kw) -> ClusterInput:
 
 
 def test_test_connection_admin_never_auto_creates_topics(manager: ClusterManager, fakes: Fakes):
-    manager.test(plaintext(extra={"allow.auto.create.topics": "true"}), None)
+    manager.test(plaintext(), None)
     [admin] = fakes.admins
     assert admin.conf["allow.auto.create.topics"] == "false"
 

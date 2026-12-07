@@ -21,6 +21,14 @@ const PROTOCOLS: Protocol[] = ['PLAINTEXT', 'SSL', 'SASL_PLAINTEXT', 'SASL_SSL']
 const MECHANISMS: Mechanism[] = ['PLAIN', 'SCRAM-SHA-256', 'SCRAM-SHA-512']
 const TRUSTSTORE_REQUIRED = 'Truststore is required for TLS'
 const NO_PASSWORD = 'Password is required (none is saved)'
+/** Mirrors ALLOWED_EXTRA_KEYS in backend/kafka_web/config/models.py; the server rejects any other key. */
+const EXTRA_HINT =
+  'Allowed keys: client.rack, debug, isolation.level, socket.timeout.ms, socket.keepalive.enable, ' +
+  'socket.connection.setup.timeout.ms, metadata.max.age.ms, topic.metadata.refresh.interval.ms, ' +
+  'request.timeout.ms, message.timeout.ms, fetch.max.bytes, max.partition.fetch.bytes, ' +
+  'fetch.wait.max.ms, fetch.min.bytes, receive.message.max.bytes, message.max.bytes, linger.ms, ' +
+  'batch.size, batch.num.messages, compression.type, broker.address.family, ' +
+  'reconnect.backoff.ms, reconnect.backoff.max.ms'
 const KEEP_HINT = 'Leave blank to keep the saved value'
 /**
  * The API field names this form shows an error under, when their input is rendered; errors for
@@ -439,7 +447,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
         </fieldset>
       )}
 
-      <Field look="form" label="Extra properties (one key=value per line)" id="f-extra" error={errors.extra}>
+      <Field look="form" label="Extra properties (one key=value per line)" id="f-extra" hint={EXTRA_HINT} error={errors.extra}>
         {(props) => (
           <textarea
             {...props}

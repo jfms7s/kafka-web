@@ -800,3 +800,23 @@ def test_test_connection_with_existing_uses_the_stored_truststore_and_keeps_the_
     assert memory_keyring.data == keyring_before
     assert registry.get("stg-eu") is conn
     assert not conn.closed
+
+
+@pytest.mark.parametrize("key", ["client.id", "made.up.key"])
+def test_create_with_a_non_allowed_extra_key_is_422_naming_the_allowed_keys(
+    client: TestClient, key: str
+):
+    response = client.post("/api/clusters", json=plaintext_body(extra={key: "x"}))
+
+    body = assert_error(response, 422, "validation_failed", "extra")
+    assert "allowed:" in body["message"]
+    assert "fetch.max.bytes" in body["message"]
+
+
+def test_create_with_allowed_extra_keys_saves_them(client: TestClient):
+    extra = {"fetch.max.bytes": "1048576", "client.rack": "eu-1a", "debug": "broker"}
+
+    response = client.post("/api/clusters", json=plaintext_body(extra=extra))
+
+    assert response.status_code == 201, response.text
+    assert response.json()["extra"] == extra

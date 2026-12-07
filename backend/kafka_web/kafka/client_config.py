@@ -6,7 +6,8 @@ below overrides the ones before it:
 1. Defaults: `CLIENT_DEFAULTS` for every client, plus `PRODUCER_DEFAULTS` for the producer.
 2. Typed fields of the cluster (bootstrap servers, security protocol, SASL, CA location,
    `client.id`).
-3. The user's `extra` (properties that load code are refused, never applied).
+3. The user's `extra`, limited to `ALLOWED_EXTRA_KEYS` (others are dropped with a warning;
+   properties that load code are refused, never applied).
 4. TLS clusters only: `TLS_VERIFICATION`, so `extra` can't turn certificate checks off.
 5. Per client type: the throwaway-group consumer keys, then `FORCED`, then callbacks.
 
@@ -15,6 +16,7 @@ Steps 1-4 produce the base dict (`base_config`); `admin_config`, `producer_confi
 producer defaults, under the base) to it.
 """
 
+import logging
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -22,8 +24,10 @@ from typing import Any
 
 from confluent_kafka import IsolationLevel
 
-from kafka_web.config.models import ClusterConfig, loads_code
+from kafka_web.config.models import ALLOWED_EXTRA_KEYS, ClusterConfig, loads_code
 from kafka_web.kafka.timeouts import MESSAGE_TIMEOUT_MS, SOCKET_CONNECTION_SETUP_TIMEOUT_MS
+
+logger = logging.getLogger(__name__)
 
 CLIENT_ID = "kafka-web"
 # Defaults under the user's `extra`: a TCP/TLS connect never waits longer than the admin calls.
@@ -82,7 +86,13 @@ def build_client_config(
     # Validation already rejects these; refuse again so no path can hand them to librdkafka.
     if blocked := [key for key in cfg.extra if loads_code(key)]:
         raise ValueError(f"extra holds properties that load code: {', '.join(blocked)}")
-    conf.update(cfg.extra)
+    for key in cfg.extra:
+        if key not in ALLOWED_EXTRA_KEYS:
+            # Old clusters.yaml entries may predate the allowlist; never log the value.
+            logger.warning(
+                "Ignoring extra property %r of cluster %r: not in the allowed list", key, cfg.name
+            )
+    conf.update({k: v for k, v in cfg.extra.items() if k in ALLOWED_EXTRA_KEYS})
     if cfg.uses_tls:
         # Forced after `extra`, like FORCED: TLS verification can't be turned off.
         # Old clusters.yaml entries may still carry an opt-out; this value wins over it.
