@@ -353,6 +353,83 @@ describe('ClusterForm edit', () => {
   })
 })
 
+describe('ClusterForm edit of an unusable or switched cluster', () => {
+  it('asks again for the missing secret and truststore of an unusable cluster, then saves them', async () => {
+    mockFetch((request) =>
+      request.method === 'GET'
+        ? Response.json(
+            clusterView({
+              ...SAVED,
+              has_sasl_password: false,
+              truststore: null,
+              usable: false,
+              unusable_reason: 'SASL password and truststore are missing',
+            }),
+          )
+        : Response.json(SAVED),
+    )
+    const user = renderForm('/clusters/stg-eu/edit')
+    const password = await screen.findByLabelText('SASL password')
+    expect(password).toBeRequired()
+    expect(screen.queryByText('Saved truststore')).not.toBeInTheDocument()
+
+    fireEvent.submit(password.closest('form')!)
+    expect(await screen.findByText('Password is required (none is saved)')).toBeInTheDocument()
+    expect(screen.getByText('Truststore is required for TLS')).toBeInTheDocument()
+    expect(callsTo('PUT', '/api/clusters/stg-eu')).toHaveLength(0)
+
+    await user.type(password, 'new-secret')
+    await user.type(screen.getByLabelText('Truststore (base64)'), 'QUJD')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callsTo('PUT', '/api/clusters/stg-eu')).toHaveLength(1))
+    expect(await bodyOf(callsTo('PUT', '/api/clusters/stg-eu')[0])).toMatchObject({
+      sasl_password: 'new-secret',
+      truststore_base64: 'QUJD',
+    })
+  })
+
+  const SSL_SAVED = clusterView({
+    ...SAVED,
+    security_protocol: 'SSL',
+    sasl_mechanism: null,
+    sasl_username: null,
+    has_sasl_password: false,
+  })
+
+  it('switching an SSL cluster to PLAINTEXT hides the truststore and sends none', async () => {
+    mockFetch(() => Response.json(SSL_SAVED))
+    const user = renderForm('/clusters/stg-eu/edit')
+    await user.type(await screen.findByLabelText('Truststore (base64)'), 'QUJD')
+    await user.selectOptions(screen.getByLabelText('Security protocol'), 'PLAINTEXT')
+    expect(screen.queryByLabelText('Truststore (base64)')).not.toBeInTheDocument()
+    expect(screen.queryByText('Saved truststore')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callsTo('PUT', '/api/clusters/stg-eu')).toHaveLength(1))
+    const body = await bodyOf(callsTo('PUT', '/api/clusters/stg-eu')[0])
+    expect(body.security_protocol).toBe('PLAINTEXT')
+    expect(body).not.toHaveProperty('truststore_base64')
+    expect(body).not.toHaveProperty('truststore_password')
+  })
+
+  it('switching SSL to PLAINTEXT and back keeps the saved truststore without asking for a new one', async () => {
+    mockFetch(() => Response.json(SSL_SAVED))
+    const user = renderForm('/clusters/stg-eu/edit')
+    const protocol = await screen.findByLabelText('Security protocol')
+    await user.selectOptions(protocol, 'PLAINTEXT')
+    await user.selectOptions(protocol, 'SSL')
+    expect(screen.getByText('CN=Corp Root CA — expires 2030-05-17')).toBeInTheDocument()
+    expect(screen.getByLabelText('Truststore (base64)')).toHaveValue('')
+
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callsTo('PUT', '/api/clusters/stg-eu')).toHaveLength(1))
+    expect(screen.queryByText('Truststore is required for TLS')).not.toBeInTheDocument()
+    const body = await bodyOf(callsTo('PUT', '/api/clusters/stg-eu')[0])
+    expect(body.security_protocol).toBe('SSL')
+    expect(body).not.toHaveProperty('truststore_base64')
+  })
+})
+
 describe('ClusterForm saved SASL password', () => {
   it('refuses to save a SASL cluster that has no saved password and none typed', async () => {
     mockFetch(() => Response.json({ ...SAVED, has_sasl_password: false } satisfies Schema<'ClusterView'>))
