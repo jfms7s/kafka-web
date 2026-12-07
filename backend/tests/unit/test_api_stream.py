@@ -109,7 +109,7 @@ def test_receives_messages_frames(client: TestClient, consumers: LiveConsumers) 
 
     assert [(m["partition"], m["offset"]) for m in items] == [(1, 5), (0, 9)]
     assert items[0]["key"]["data"] == "k"
-    assert items[0]["value"]["json_value"] == {"a": 1}
+    assert items[0]["value"]["is_json"] and items[0]["value"]["data"] == '{"a": 1}'
     assert items[1]["value"]["encoding"] == "base64"
     assert consumer.assigned == [(0, -1), (1, -1)]  # latest: OFFSET_END
 
@@ -438,7 +438,7 @@ def test_encode_batch_decodes_only_the_messages_it_keeps(monkeypatch: pytest.Mon
     assert dropped == {"type": "dropped", "count": 8}
     assert messages["type"] == "messages"
     assert [m["offset"] for m in messages["items"]] == [8, 9]
-    assert messages["items"][0]["value"]["json_value"] == {"n": 1}
+    assert messages["items"][0]["value"]["is_json"]
 
 
 def test_encode_batch_of_an_empty_queue_has_no_frames() -> None:

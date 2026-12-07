@@ -50,7 +50,7 @@ def test_returns_messages_wrapped_in_an_object(client: TestClient, calls: list) 
     [message] = response.json()["messages"]
     assert (message["partition"], message["offset"], message["timestamp_type"]) == (1, 4, "create")
     assert message["key"]["data"] == "k"
-    assert message["value"]["json_value"] == {"a": 1}
+    assert message["value"]["is_json"] and message["value"]["data"] == '{"a": 1}'
     assert message["headers"] == []
 
 
@@ -136,7 +136,7 @@ def test_incomplete_start_modes_are_422_with_field(
     [b'{"a": "\\ud800"}', b"[" * 255 + b"]" * 255, b"[" * 5000 + b"]" * 5000],
     ids=["lone_surrogate", "255_deep", "5000_deep"],
 )
-def test_json_the_response_cannot_carry_does_not_fail_the_snapshot(
+def test_lone_surrogate_and_deep_json_are_carried_as_text_in_the_snapshot(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, payload: bytes
 ) -> None:
     view = to_message_view(FakeMessage(key=payload, value=payload, headers=[("h", payload)]))
@@ -146,5 +146,5 @@ def test_json_the_response_cannot_carry_does_not_fail_the_snapshot(
 
     assert response.status_code == 200
     [message] = response.json()["messages"]
-    assert message["value"]["is_json"] is False
+    assert message["value"]["is_json"] is True
     assert message["value"]["data"] == payload.decode()

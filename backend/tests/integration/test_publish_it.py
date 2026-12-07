@@ -55,7 +55,7 @@ def test_single_publish_round_trips_key_value_and_headers(
     [message] = read_back(api, cluster, topic)
     assert (message["partition"], message["offset"]) == (2, 0)
     assert message["key"]["data"] == "order-1"
-    assert message["value"]["json_value"] == {"total": 12.5}
+    assert message["value"]["is_json"] and json.loads(message["value"]["data"]) == {"total": 12.5}
     assert [(h["key"], h["value"]["data"]) for h in message["headers"]] == [
         ("trace", "t-1"),
         ("source", "web"),
@@ -146,7 +146,7 @@ def test_csv_without_a_value_column_sends_rows_as_json(
 
     [message] = read_back(api, cluster, topic)
     assert message["key"]["data"] == "1"
-    assert message["value"]["json_value"] == {"name": "Ann"}
+    assert message["value"]["is_json"] and json.loads(message["value"]["data"]) == {"name": "Ann"}
 
 
 def test_json_upload_with_one_bad_row_publishes_the_rest(

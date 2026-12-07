@@ -62,7 +62,7 @@ def test_earliest_returns_everything_and_stops_early(
     first, second = messages[0], messages[1]
     assert (first["partition"], first["offset"]) == (0, 0)
     assert first["timestamp"] == BASE_TS and first["timestamp_type"] == "create"
-    assert first["value"]["is_json"] and first["value"]["json_value"] == {"n": 0}
+    assert first["value"]["is_json"] and first["value"]["data"] == '{"n": 0}'
     assert second["value"]["encoding"] == "base64" and second["value"]["data"] == "//4AAQ=="
     assert [(h["key"], h["value"]["encoding"]) for h in first["headers"]] == [
         ("trace", "utf-8"),
@@ -131,7 +131,7 @@ def test_null_key_and_tombstone(
     first, second = snapshot(api, cluster, topic, start="earliest")
 
     assert first["key"]["encoding"] == "null"
-    assert first["value"]["is_json"] and first["value"]["json_value"] is None
+    assert first["value"]["is_json"] and first["value"]["data"] == "null"
     assert second["key"]["encoding"] == "base64"
     assert second["value"]["encoding"] == "null"
 

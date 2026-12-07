@@ -336,7 +336,8 @@ def test_messages_are_decoded_views() -> None:
     [view] = h.run(start="earliest")
 
     assert view.key.data == "k"
-    assert view.value.json_value == {"a": 1}
+    assert view.value.is_json is True
+    assert view.value.data == '{"a": 1}'
     assert view.headers[0].value.encoding == "base64"
 
 

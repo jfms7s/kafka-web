@@ -2,24 +2,13 @@
 
 import base64
 import json
-import re
 from typing import Any, Literal, Protocol
 
 from confluent_kafka import TIMESTAMP_CREATE_TIME, TIMESTAMP_LOG_APPEND_TIME
 from pydantic import BaseModel
-from pydantic_core import to_json
 
 Encoding = Literal["utf-8", "base64", "null"]
 TimestampType = Literal["create", "log_append", "none"]
-
-# Well below pydantic's 255-level serialisation limit, which the response envelope also eats into.
-MAX_JSON_DEPTH = 100
-
-# A JSON escape for a UTF-16 surrogate (U+D800-U+DFFF), high or low: the only way text that
-# `json.loads` accepts can yield a string pydantic cannot serialise (a lone surrogate). The text
-# itself never holds a raw surrogate, since it comes from a strict UTF-8 decode. Kept to a literal
-# prefix so the search is a fast scan.
-_SURROGATE = re.compile(r"\\u[dD][89a-fA-F]")
 
 _TIMESTAMP_TYPES: dict[int, TimestampType] = {
     TIMESTAMP_CREATE_TIME: "create",
@@ -31,7 +20,6 @@ class Decoded(BaseModel):
     encoding: Encoding
     data: str | None  # text for utf-8, base64 text for base64, None for null
     is_json: bool
-    json_value: Any = None  # parsed JSON when is_json (None is legitimate for the text "null")
 
 
 class HeaderView(BaseModel):
@@ -71,54 +59,18 @@ def _finite_float(text: str) -> float:
     return number
 
 
-def _nesting_depth(value: Any) -> int:
-    """Levels of arrays/objects in a parsed JSON value (a scalar is 0, `[]` is 1)."""
-    deepest = 0
-    pending = [(value, 1)]
-    while pending:
-        node, depth = pending.pop()
-        if isinstance(node, dict):
-            children = list(node.values())
-        elif isinstance(node, list):
-            children = node
-        else:
-            continue
-        deepest = max(deepest, depth)
-        if deepest > MAX_JSON_DEPTH:
-            break
-        pending.extend((child, depth + 1) for child in children)
-    return deepest
+def _is_json(text: str) -> bool:
+    """Whether `text` is strict JSON (no NaN/Infinity, no out-of-range floats).
 
-
-def _can_serialise(value: Any, text: str) -> bool:
-    """Whether the response can carry `value`, parsed from `text`: pydantic must write it out.
-
-    Serialising it to find out is only needed when `text` could hold a lone surrogate; without
-    one, the depth check is enough and the response serialises `value` once, not twice.
+    The parsed value is discarded: the response carries `data` once and the browser parses it on
+    demand. So lone surrogate escapes (`\\ud800`) and very deep nesting still count as JSON; the
+    browser's `JSON.parse` is wrapped in a `try` and falls back to the raw text.
     """
-    if _nesting_depth(value) > MAX_JSON_DEPTH:
-        return False
-    if not _SURROGATE.search(text):
-        return True
     try:
-        to_json(value)
-    except ValueError:  # PydanticSerializationError, e.g. a lone surrogate escape (\ud800)
+        json.loads(text, parse_constant=_reject_constant, parse_float=_finite_float)
+    except (ValueError, RecursionError):  # JSONDecodeError is a ValueError
         return False
     return True
-
-
-def _parse_json(text: str) -> tuple[bool, Any]:
-    """`(True, value)` if `text` is strict JSON a browser can round-trip, else `(False, None)`.
-
-    `json.loads` accepts more than the response can carry: lone surrogate escapes and nesting
-    beyond pydantic's serialisation depth limit (255 levels, shared with the response envelope).
-    Such text is not treated as JSON; it is still returned verbatim as `data`.
-    """
-    try:
-        value = json.loads(text, parse_constant=_reject_constant, parse_float=_finite_float)
-    except (ValueError, RecursionError):  # JSONDecodeError is a ValueError
-        return False, None
-    return (True, value) if _can_serialise(value, text) else (False, None)
 
 
 def decode_bytes(raw: bytes | str | None) -> Decoded:
@@ -130,8 +82,7 @@ def decode_bytes(raw: bytes | str | None) -> Decoded:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return Decoded(encoding="base64", data=base64.b64encode(raw).decode("ascii"), is_json=False)
-    is_json, value = _parse_json(text)
-    return Decoded(encoding="utf-8", data=text, is_json=is_json, json_value=value)
+    return Decoded(encoding="utf-8", data=text, is_json=_is_json(text))
 
 
 def to_message_view(msg: _Message) -> MessageView:

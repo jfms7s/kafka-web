@@ -68,7 +68,7 @@ const config = {
   entries: [],
 } satisfies Schema<'TopicConfigView'>
 
-const text = (data: string) => ({ encoding: 'utf-8', data, is_json: false, json_value: null }) satisfies Schema<'Decoded'>
+const text = (data: string) => ({ encoding: 'utf-8', data, is_json: false }) satisfies Schema<'Decoded'>
 const message = (offset: number, key = `key-${offset}`) => ({
   partition: 0,
   offset,
