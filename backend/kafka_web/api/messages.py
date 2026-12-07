@@ -14,6 +14,7 @@ from kafka_web.kafka.registry import ConnectionRegistry
 from kafka_web.services import publish as publishing
 from kafka_web.services.consume import SnapshotParams, consume_snapshot
 from kafka_web.services.decode import MessageView
+from kafka_web.services.offsets import INT32_MAX
 
 router = APIRouter()
 
@@ -45,7 +46,7 @@ class PublishRequest(BaseModel):
     key: str | None = None
     value: str
     headers: str | None = Field(default=None, description="A JSON object or key=value lines")
-    partition: int | None = Field(default=None, ge=0)
+    partition: int | None = Field(default=None, ge=0, le=INT32_MAX)
 
 
 class PublishedView(BaseModel):
