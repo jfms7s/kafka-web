@@ -116,3 +116,19 @@ def test_unknown_api_path_404_forbids_framing(client: TestClient) -> None:
     response = client.get("/api/nope")
     assert response.status_code == 404
     assert_cannot_be_framed(response)
+
+
+@pytest.mark.parametrize("path", ["/", "/index.html", "/clusters/new", "/c/x/topics/some.topic"])
+def test_app_shell_must_be_revalidated(client: TestClient, path: str) -> None:
+    """A rebuilt frontend renames its hashed assets: a cached index.html would point at 404s."""
+    response = client.get(path)
+    assert response.status_code == 200
+    assert response.text == INDEX
+    assert response.headers["cache-control"] == "no-cache"
+
+
+def test_app_shell_revalidation_keeps_no_cache(client: TestClient) -> None:
+    etag = client.get("/").headers["etag"]
+    response = client.get("/c/x/topics", headers={"if-none-match": etag})
+    assert response.status_code == 304
+    assert response.headers["cache-control"] == "no-cache"

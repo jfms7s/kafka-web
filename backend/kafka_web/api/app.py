@@ -1,6 +1,7 @@
 """FastAPI application factory: wiring, error handlers and lifecycle."""
 
 import logging
+import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
+from starlette.staticfiles import PathLike
 from starlette.types import Scope
 
 from kafka_web.api import clusters, groups, messages, stream, topics
@@ -86,6 +88,21 @@ class SpaStaticFiles(StaticFiles):
             if exc.status_code != 404 or first_segment not in self._CLIENT_ROUTE_PREFIXES:
                 raise
             return await super().get_response("index.html", scope)
+
+    def file_response(
+        self,
+        full_path: PathLike,
+        stat_result: os.stat_result,
+        scope: Scope,
+        status_code: int = 200,
+    ) -> Response:
+        """`index.html` (the root, `/index.html` and every fallback) must be revalidated: after a
+        rebuild, a cached copy would point at hashed assets that no longer exist. Set here, not in
+        `get_response`, so a 304 for a revalidated copy carries it too."""
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        if Path(full_path).name == "index.html":
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def create_app(
