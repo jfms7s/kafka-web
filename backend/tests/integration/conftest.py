@@ -1,7 +1,9 @@
 """Kafka containers (podman via the Docker API) and an API client for integration tests.
 
-Both brokers run `apache/kafka:3.9.1` in KRaft combined mode. Each listener's container port equals
-its host port, so the broker can advertise `localhost:<port>` before the port mapping exists.
+Every broker runs `apache/kafka:3.9.1` in KRaft combined mode, or the image named by the
+`KAFKA_IT_IMAGE` environment variable (for example a 4.x tag, see the README) for the whole run;
+`broker_major` gives tests the image's major version. Each listener's container port equals its
+host port, so the broker can advertise `localhost:<port>` before the port mapping exists.
 
 A test that should hold for both security setups takes the `broker` fixture through
 `@over_every_broker`: it then runs once as `[plaintext]` and once as `[sasl_ssl]`, with `cluster`,
@@ -47,7 +49,7 @@ from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
 from tests.conftest import CertBundle, MemoryKeyring, make_jks
 
-IMAGE = "apache/kafka:3.9.1"
+IMAGE = os.environ.get("KAFKA_IT_IMAGE", "apache/kafka:3.9.1")
 READY_TIMEOUT_S = 60
 SASL_USERS = {"admin": "admin-secret", "app": "app-secret"}
 SCRAM_USER, SCRAM_PASSWORD = "scram-app", "scram-secret"  # SCRAM-SHA-512, provisioned at start
@@ -64,6 +66,21 @@ BASE_ENV = {
     "KAFKA_NUM_PARTITIONS": "3",
     "KAFKA_AUTO_CREATE_TOPICS_ENABLE": "false",
 }
+
+
+def image_major(image: str) -> int:
+    """Major Kafka version from an image reference's tag: `apache/kafka:4.4.0` -> 4."""
+    tag = image.rsplit("/", 1)[-1].partition(":")[2]
+    major = tag.split(".", 1)[0]
+    if not major.isdigit():
+        raise ValueError(f"cannot read a Kafka version from image {image!r}; use a tag like 4.4.0")
+    return int(major)
+
+
+@pytest.fixture(scope="session")
+def broker_major() -> int:
+    """Major Kafka version of the brokers this run starts (from `IMAGE`'s tag)."""
+    return image_major(IMAGE)
 
 
 def _free_ports(count: int) -> list[int]:
