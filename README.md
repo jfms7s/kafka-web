@@ -31,8 +31,12 @@ Not goals: Schema Registry / Avro / Protobuf, topic create/delete, ACLs, multi-u
 ```bash
 cd frontend && npm ci && cd ..   # once
 ./start.sh                       # dev: uvicorn --reload on :8000 + Vite on :5173 (open :5173)
-./start.sh prod                  # builds the frontend, serves UI and /api from :8000
+./start.sh prod                  # builds the frontend if stale, serves UI and /api from :8000
 ```
+
+`./start.sh prod` skips the frontend build when `frontend/dist/index.html` is newer than `frontend/src`,
+`index.html`, `package.json`, `package-lock.json`, `vite.config.ts` and `tsconfig*.json`; set
+`KAFKA_WEB_REBUILD=1` to force a build.
 
 The server binds `127.0.0.1` only. Open <http://127.0.0.1:8000> (prod) or <http://localhost:5173>
 (dev), add a cluster in the UI and connect.
