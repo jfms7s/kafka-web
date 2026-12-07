@@ -23,6 +23,7 @@ from kafka_web.config.models import ClusterConfig
 from kafka_web.config.store import ClusterStore
 from kafka_web.errors import Conflict, Forbidden, ValidationFailed
 from kafka_web.kafka.registry import ClusterConnection, ConnectionRegistry
+from kafka_web.services.clusters import ClusterManager
 
 
 # `HTTPConnection`, not `Request`: the WebSocket route calls these too.
@@ -34,8 +35,13 @@ def get_registry(connection: HTTPConnection) -> ConnectionRegistry:
     return connection.app.state.registry
 
 
+def get_cluster_manager(connection: HTTPConnection) -> ClusterManager:
+    return connection.app.state.clusters
+
+
 StoreDep = Annotated[ClusterStore, Depends(get_store)]
 RegistryDep = Annotated[ConnectionRegistry, Depends(get_registry)]
+ClusterManagerDep = Annotated[ClusterManager, Depends(get_cluster_manager)]
 
 
 def writable_cluster(name: str, store: StoreDep) -> ClusterConfig:

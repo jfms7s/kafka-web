@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Response, status
 
-from kafka_web.api.deps import RegistryDep, StoreDep
+from kafka_web.api.deps import ClusterManagerDep, RegistryDep, StoreDep
 from kafka_web.api.schemas import (
     CertView,
     ClusterView,
@@ -50,8 +50,10 @@ def list_clusters(store: StoreDep, registry: RegistryDep) -> list[ClusterView]:
 
 
 @router.post("/clusters", status_code=status.HTTP_201_CREATED)
-def create_cluster(inp: ClusterInput, store: StoreDep, registry: RegistryDep) -> ClusterView:
-    return _view(store.create(inp), store, registry)
+def create_cluster(
+    inp: ClusterInput, clusters: ClusterManagerDep, store: StoreDep, registry: RegistryDep
+) -> ClusterView:
+    return _view(clusters.create(inp), store, registry)
 
 
 @router.post("/clusters/test")

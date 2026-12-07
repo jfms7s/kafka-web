@@ -24,6 +24,7 @@ from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
 from kafka_web.errors import AppError, ValidationFailed, error_response, validation_failed_from
 from kafka_web.kafka.registry import ConnectionRegistry
+from kafka_web.services.clusters import ClusterManager
 from kafka_web.services.stream import POLL_INTERVAL_S
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,7 @@ def create_app(
     app = FastAPI(title="kafka-web", lifespan=lifespan)
     app.state.store = store
     app.state.registry = registry
+    app.state.clusters = ClusterManager(store, registry)
     app.state.consumer_factory = consumer_factory
     app.state.stream_poll_interval = stream_poll_interval
 
