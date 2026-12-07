@@ -149,7 +149,10 @@ Notes: the SASL_SSL listener is named `EXTERNAL` in the broker config because th
 refuses a PEM keystore on a listener whose name looks like `SSL://`/`SASL_*`; the security protocol
 map still makes it SASL_SSL. The `:Z` flag on the certs mount relabels it for SELinux (Fedora).
 Dev SASL uses `PLAIN` because the image cannot pre-provision SCRAM users simply; the app itself
-supports all three mechanisms.
+supports all three mechanisms. The integration-test SASL_SSL broker enables `PLAIN` and
+`SCRAM-SHA-512` and creates its SCRAM user through the admin API
+(`alter_user_scram_credentials`) after start, so the SCRAM path is tested against a real broker;
+the dev stack still uses `PLAIN` only.
 
 ## Tests
 
