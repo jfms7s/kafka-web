@@ -101,6 +101,24 @@ def test_ignores_messages_at_or_after_the_captured_end() -> None:
     assert [m.offset for m in result] == [0, 1]
 
 
+def test_a_message_at_the_captured_end_offset_is_left_out() -> None:
+    # Offset 2 is a transaction marker (never delivered); offset 3 was produced after the end
+    # offsets were read, so it is past the snapshot.
+    h = Harness(marks={0: (0, 3)}, script=[*msgs(0, 0, 2), *msgs(0, 3, 4)])
+
+    result = h.run(start="earliest", count=100)
+
+    assert [m.offset for m in result] == [0, 1]
+
+
+def test_a_message_from_an_unplanned_partition_is_skipped_not_the_end_of_the_poll() -> None:
+    h = Harness(marks={0: (0, 2)}, script=[*msgs(5, 0, 1), *msgs(0, 0, 2)])
+
+    result = h.run(start="earliest", count=100)
+
+    assert [(m.partition, m.offset) for m in result] == [(0, 0), (0, 1)]
+
+
 def test_partition_eof_events_are_skipped() -> None:
     h = Harness(marks={0: (0, 3), 1: (0, 1)}, script=[*msgs(0, 0, 3), eof(0, 3), *msgs(1, 0, 1)])
 
