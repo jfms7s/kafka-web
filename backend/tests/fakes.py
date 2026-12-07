@@ -54,11 +54,12 @@ class Fakes:
         return producer
 
 
-def partition(pid: int, leader: int, replicas: list[int], isrs: list[int]):
+def partition(pid: int, leader: int, replicas: list[int], isrs: list[int], error=None):
     from confluent_kafka.admin import PartitionMetadata
 
     meta = PartitionMetadata()
     meta.id, meta.leader, meta.replicas, meta.isrs = pid, leader, replicas, isrs
+    meta.error = error
     return meta
 
 

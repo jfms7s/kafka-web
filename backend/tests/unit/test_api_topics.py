@@ -78,12 +78,30 @@ def test_topic_config_of_a_name_with_legal_punctuation(client: TestClient) -> No
     body: dict[str, Any] = response.json()
     assert body["name"] == "orders.v1_x-y"
     assert body["replication_factor"] == 2
-    assert body["partitions"] == [{"id": 0, "leader": 1, "replicas": [1, 2], "isr": [1]}]
+    assert body["partitions"] == [
+        {"id": 0, "leader": 1, "replicas": [1, 2], "isr": [1], "error": None}
+    ]
     assert [(e["name"], e["display_value"], e["is_default"]) for e in body["entries"]] == [
         ("retention.ms", "7d", False),
         ("cleanup.policy", "delete", True),
     ]
     assert body["entries"][0]["value"] == "604800000"
+
+
+def test_topic_config_reports_a_partition_metadata_error(
+    client: TestClient, admin: FakeTopicAdmin
+) -> None:
+    error = KafkaError(KafkaError.LEADER_NOT_AVAILABLE)
+    admin.topics["orders.v1_x-y"] = topic_meta(
+        "orders.v1_x-y", [partition(0, -1, [1, 2], [], error=error)]
+    )
+
+    response = client.get("/api/clusters/dev/topics/orders.v1_x-y/config")
+
+    assert response.status_code == 200
+    assert response.json()["partitions"] == [
+        {"id": 0, "leader": -1, "replicas": [1, 2], "isr": [], "error": "LEADER_NOT_AVAILABLE"}
+    ]
 
 
 def test_unknown_topic_is_404(client: TestClient) -> None:

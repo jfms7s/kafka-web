@@ -542,6 +542,8 @@ export interface components {
             replicas: number[];
             /** Isr */
             isr: number[];
+            /** Error */
+            error?: string | null;
         };
         /** PublishRequest */
         PublishRequest: {
