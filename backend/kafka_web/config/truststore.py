@@ -229,6 +229,19 @@ def _der_one(data: bytes, tag: int) -> bytes:
     return _der_expect(_der_items(data, limit=1)[0], tag)
 
 
+def _der_length(data: bytes, pos: int) -> tuple[int, int]:
+    """The DER length whose first byte is at `pos`, and the position of the contents after it."""
+    length = data[pos]
+    pos += 1
+    if length & 0x80:  # long form; 0x80 alone is BER's indefinite length, not DER
+        size = length & 0x7F
+        if not 1 <= size <= 4 or len(data) - pos < size:
+            raise ValueError("unsupported DER length")
+        length = int.from_bytes(data[pos : pos + size], "big")
+        pos += size
+    return length, pos
+
+
 def _der_items(data: bytes, *, limit: int | None = None) -> list[tuple[int, bytes]]:
     """Split concatenated DER elements into (tag, contents) pairs; ValueError if malformed."""
     items: list[tuple[int, bytes]] = []
@@ -236,14 +249,8 @@ def _der_items(data: bytes, *, limit: int | None = None) -> list[tuple[int, byte
     while pos < len(data) and (limit is None or len(items) < limit):
         if len(data) - pos < 2 or data[pos] & 0x1F == 0x1F:  # multi-byte tags never occur here
             raise ValueError("truncated or unsupported DER")
-        tag, length = data[pos], data[pos + 1]
-        pos += 2
-        if length & 0x80:  # long form; 0x80 alone is BER's indefinite length, not DER
-            size = length & 0x7F
-            if not 1 <= size <= 4 or len(data) - pos < size:
-                raise ValueError("unsupported DER length")
-            length = int.from_bytes(data[pos : pos + size], "big")
-            pos += size
+        tag = data[pos]
+        length, pos = _der_length(data, pos + 1)
         if len(data) - pos < length:
             raise ValueError("truncated DER")
         items.append((tag, data[pos : pos + length]))
