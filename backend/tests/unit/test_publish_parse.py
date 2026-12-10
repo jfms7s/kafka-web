@@ -238,6 +238,12 @@ def test_csv_key_column_may_also_be_the_value_column() -> None:
     assert message == OutMessage(key=b"7", value=b"7", headers=[("body", b"hello"), ("t", b"x")])
 
 
+def test_csv_value_column_without_key_column_keeps_the_other_columns_as_headers() -> None:
+    [message] = parse_csv(b"id,body,t\n7,hello,x\n", None, "body")
+
+    assert message == OutMessage(key=None, value=b"hello", headers=[("id", b"7"), ("t", b"x")])
+
+
 # --- row cap ---------------------------------------------------------------------------------
 
 
@@ -362,6 +368,10 @@ def test_json_that_cannot_be_parsed_fails_the_request(content: bytes) -> None:
         ('{"value": "v", "key": 5}', "key"),
         ('{"value": "v", "headers": "a=b"}', "headers"),
         ('{"value": "v", "headers": [["only-one"]]}', "headers"),
+        ('{"value": "v", "headers": [["a", "b", "c"]]}', "headers"),
+        ('{"value": "v", "headers": [[1, "b"]]}', "headers"),
+        ('{"value": "v", "headers": ["ab"]}', "headers"),
+        ('{"value": "v", "headers": 5}', "headers"),
         ('{"value": "\\ud800"}', "UTF-8"),
     ],
 )
@@ -373,6 +383,13 @@ def test_json_bad_items_are_row_errors_and_do_not_stop_the_rest(item: str, fragm
     assert isinstance(error, RowError)
     assert error.row == 2
     assert fragment in error.error
+
+
+@pytest.mark.parametrize("headers", ["null", "[]", "{}"])
+def test_json_empty_or_null_headers_mean_no_headers(headers: str) -> None:
+    items = parse_json(f'[{{"value": "v", "headers": {headers}}}]'.encode())
+
+    assert items == [OutMessage(key=None, value=b"v", headers=[])]
 
 
 def test_json_with_exactly_the_maximum_rows_is_accepted() -> None:

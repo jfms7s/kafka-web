@@ -16,6 +16,31 @@ def _has_data(marks: Watermarks) -> Watermarks:
     return {p: (low, high) for p, (low, high) in marks.items() if high > low}
 
 
+def _latest_starts(watermarks: Watermarks, count: int) -> dict[int, int]:
+    non_empty = _has_data(watermarks)
+    if not non_empty:
+        return {}
+    per_partition = math.ceil(count / len(non_empty))
+    return {p: max(low, high - per_partition) for p, (low, high) in non_empty.items()}
+
+
+def _offset_starts(watermarks: Watermarks, offset: int | None) -> dict[int, int]:
+    if offset is None:
+        raise ValueError("start=offset needs an offset")
+    if len(watermarks) != 1:
+        raise ValueError("start=offset needs exactly one partition")
+    ((p, (low, high)),) = watermarks.items()
+    return {p: min(max(offset, low), high)}
+
+
+def _timestamp_starts(
+    watermarks: Watermarks, timestamp_offsets: dict[int, int] | None
+) -> dict[int, int]:
+    if timestamp_offsets is None:
+        raise ValueError("start=timestamp needs the offsets-for-times lookup")
+    return {p: o for p, o in timestamp_offsets.items() if o >= 0 and p in watermarks}
+
+
 def plan_start_offsets(
     mode: StartMode,
     watermarks: Watermarks,
@@ -29,22 +54,11 @@ def plan_start_offsets(
         case "earliest":
             starts = {p: low for p, (low, _) in watermarks.items()}
         case "latest":
-            non_empty = _has_data(watermarks)
-            if not non_empty:
-                return {}
-            per_partition = math.ceil(count / len(non_empty))
-            starts = {p: max(low, high - per_partition) for p, (low, high) in non_empty.items()}
+            starts = _latest_starts(watermarks, count)
         case "offset":
-            if offset is None:
-                raise ValueError("start=offset needs an offset")
-            if len(watermarks) != 1:
-                raise ValueError("start=offset needs exactly one partition")
-            ((p, (low, high)),) = watermarks.items()
-            starts = {p: min(max(offset, low), high)}
+            starts = _offset_starts(watermarks, offset)
         case "timestamp":
-            if timestamp_offsets is None:
-                raise ValueError("start=timestamp needs the offsets-for-times lookup")
-            starts = {p: o for p, o in timestamp_offsets.items() if o >= 0 and p in watermarks}
+            starts = _timestamp_starts(watermarks, timestamp_offsets)
     return {p: start for p, start in starts.items() if start < watermarks[p][1]}
 
 

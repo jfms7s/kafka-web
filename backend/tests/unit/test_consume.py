@@ -119,8 +119,15 @@ def test_a_message_at_the_captured_end_offset_is_left_out() -> None:
     assert [m.offset for m in result] == [0, 1]
 
 
-def test_a_message_from_an_unplanned_partition_is_skipped_not_the_end_of_the_poll() -> None:
-    h = Harness(marks={0: (0, 2)}, script=[*msgs(5, 0, 1), *msgs(0, 0, 2)])
+@pytest.mark.parametrize(
+    "unplanned",
+    [msgs(5, 0, 1), [eof(5, 0)]],
+    ids=["message", "partition-eof"],
+)
+def test_an_event_from_an_unplanned_partition_is_skipped_not_the_end_of_the_poll(
+    unplanned: list[FakeMessage],
+) -> None:
+    h = Harness(marks={0: (0, 2)}, script=[*unplanned, *msgs(0, 0, 2)])
 
     result = h.run(start="earliest", count=100)
 

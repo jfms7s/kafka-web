@@ -197,3 +197,12 @@ def test_publish_one_rejects_a_value_the_client_refuses_as_validation() -> None:
 
     with pytest.raises(ValidationFailed):
         publish_one(producer, "orders", msg("a"))
+
+
+def test_publish_one_a_queue_that_never_drains_is_a_producer_queue_full_error() -> None:
+    producer = DeliveringProducer(buffer_errors=10**9)
+
+    with pytest.raises(BrokerError) as info:
+        publish_one(producer, "orders", msg("a"), flush_timeout=0.05)
+
+    assert info.value.code == "producer_queue_full"

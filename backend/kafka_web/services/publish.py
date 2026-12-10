@@ -160,11 +160,7 @@ def parse_csv(content: bytes, key_column: str | None, value_column: str | None) 
 def _csv_items(text: str, key_column: str | None, value_column: str | None) -> list[Item]:
     rows = (row for row in csv.reader(io.StringIO(text, newline="")) if row)  # skip blank lines
     columns = next(rows, [])
-    if len(set(columns)) != len(columns):
-        raise ValidationFailed("The CSV header repeats a column name", field="file")
-    for column, field in ((key_column, "key_column"), (value_column, "value_column")):
-        if column is not None and column not in columns:
-            raise ValidationFailed(f"Column {column!r} is not in the CSV header", field=field)
+    _check_csv_header(columns, key_column, value_column)
 
     items: list[Item] = []
     for number, row in enumerate(rows, start=1):
@@ -173,22 +169,33 @@ def _csv_items(text: str, key_column: str | None, value_column: str | None) -> l
         if len(row) != len(columns):
             items.append(RowError(number, f"Expected {len(columns)} columns, found {len(row)}"))
             continue
-        cells = dict(zip(columns, row, strict=True))
-        key = cells[key_column] if key_column is not None else ""
-        if value_column is None:
-            rest = {n: c for n, c in cells.items() if n != key_column}
-            value, headers = json.dumps(rest, ensure_ascii=False), {}
-        else:
-            value = cells[value_column]  # may be the key column too: both get that cell
-            headers = {n: c for n, c in cells.items() if n not in (key_column, value_column)}
-        items.append(
-            OutMessage(
-                key=key.encode() if key else None,
-                value=value.encode(),
-                headers=[(name, text.encode()) for name, text in headers.items()],
-            )
-        )
+        items.append(_csv_message(dict(zip(columns, row, strict=True)), key_column, value_column))
     return items
+
+
+def _check_csv_header(columns: list[str], key_column: str | None, value_column: str | None) -> None:
+    if len(set(columns)) != len(columns):
+        raise ValidationFailed("The CSV header repeats a column name", field="file")
+    for column, field in ((key_column, "key_column"), (value_column, "value_column")):
+        if column is not None and column not in columns:
+            raise ValidationFailed(f"Column {column!r} is not in the CSV header", field=field)
+
+
+def _csv_message(
+    cells: dict[str, str], key_column: str | None, value_column: str | None
+) -> OutMessage:
+    key = cells[key_column] if key_column is not None else ""
+    if value_column is None:
+        rest = {n: c for n, c in cells.items() if n != key_column}
+        value, headers = json.dumps(rest, ensure_ascii=False), {}
+    else:
+        value = cells[value_column]  # may be the key column too: both get that cell
+        headers = {n: c for n, c in cells.items() if n not in (key_column, value_column)}
+    return OutMessage(
+        key=key.encode() if key else None,
+        value=value.encode(),
+        headers=[(name, text.encode()) for name, text in headers.items()],
+    )
 
 
 def parse_json(content: bytes) -> list[Item]:
@@ -271,12 +278,13 @@ def _json_headers(headers: Any) -> list[tuple[str, bytes]]:
         return []
     if isinstance(headers, dict):
         return [_header(name, value) for name, value in headers.items()]
-    pairs = headers if isinstance(headers, list) else None
-    if pairs is not None and all(
-        isinstance(p, list) and len(p) == 2 and isinstance(p[0], str) for p in pairs
-    ):
-        return [_header(name, value) for name, value in pairs]
+    if isinstance(headers, list) and all(_is_header_pair(p) for p in headers):
+        return [_header(name, value) for name, value in headers]
     raise _BadItem("headers must be an object or a list of [name, value] pairs")
+
+
+def _is_header_pair(pair: Any) -> bool:
+    return isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)
 
 
 # --- delivery ----------------------------------------------------------------------------------
