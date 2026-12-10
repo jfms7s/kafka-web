@@ -323,6 +323,18 @@ class FakeConsumer:
         self.clock.now += timeout if item is None else self.tick
         return item
 
+    def _take_messages(self, num_messages: int) -> tuple[list[Any], bool]:
+        """Pop scripted messages up to `num_messages` or the first idle marker. An exception item
+        raises when first, else ends the batch (second value True) and stays queued."""
+        batch: list[Any] = []
+        while len(batch) < num_messages and self.script and self.script[0] is not None:
+            if isinstance(self.script[0], BaseException):
+                if batch:
+                    return batch, True
+                raise self.script.pop(0)
+            batch.append(self.script.pop(0))
+        return batch, False
+
     def consume(self, num_messages: int = 1, timeout: float = -1):
         """A batch of up to `num_messages` scripted items, like librdkafka's `consume`.
 
@@ -334,15 +346,7 @@ class FakeConsumer:
         self.calls.append("consume")
         self.consume_timeouts.append(timeout)
         self.batch_sizes.append(num_messages)
-        batch: list[Any] = []
-        cut_short_by_error = False
-        while len(batch) < num_messages and self.script and self.script[0] is not None:
-            if isinstance(self.script[0], BaseException):
-                if batch:
-                    cut_short_by_error = True
-                    break
-                raise self.script.pop(0)
-            batch.append(self.script.pop(0))
+        batch, cut_short_by_error = self._take_messages(num_messages)
         waited = 0.0 if len(batch) >= num_messages or cut_short_by_error else max(timeout, 0.0)
         if not batch and self.script and timeout > 0:  # an idle marker: one wait with no event
             self.script.pop(0)

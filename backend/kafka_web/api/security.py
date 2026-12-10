@@ -40,6 +40,17 @@ def _host_port(parts: SplitResult, scheme: str) -> tuple[str, int] | None:
     return parts.hostname, port if port is not None else _DEFAULT_PORTS[scheme]
 
 
+def _has_extras(parts: SplitResult) -> bool:
+    """Whether an Origin carries anything beyond `scheme://host[:port]`."""
+    return (
+        parts.username is not None
+        or parts.password is not None
+        or bool(parts.path)
+        or bool(parts.query)
+        or bool(parts.fragment)
+    )
+
+
 def is_same_origin(origin: str | None, host: str | None, scheme: str) -> bool:
     """True for no Origin, or an Origin equal to the request's own `scheme://host:port`.
 
@@ -53,14 +64,7 @@ def is_same_origin(origin: str | None, host: str | None, scheme: str) -> bool:
     if expected_scheme is None or host is None:
         return False
     parts = urlsplit(origin)
-    if (
-        parts.scheme.lower() != expected_scheme
-        or parts.username is not None
-        or parts.password is not None
-        or parts.path
-        or parts.query
-        or parts.fragment
-    ):
+    if parts.scheme.lower() != expected_scheme or _has_extras(parts):
         return False
     theirs = _host_port(parts, expected_scheme)
     ours = _host_port(urlsplit(f"//{host}"), expected_scheme)
