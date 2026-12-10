@@ -23,7 +23,7 @@ from kafka_web.api.schemas import (
 from kafka_web.config.models import ClusterInput
 from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
-from kafka_web.errors import ValidationFailed
+from kafka_web.errors import BrokerError, ValidationFailed
 from kafka_web.kafka.registry import ConnectionRegistry
 from kafka_web.services import stream as stream_service
 from kafka_web.services.stream import BoundedDropQueue
@@ -562,3 +562,109 @@ def test_the_frames_sent_match_their_schema_models() -> None:
     ]:
         assert frame is not None
         _assert_matches(model, json.loads(json.dumps(frame)))
+
+
+class _SilentWs:
+    """A websocket whose client never says anything; `send_text` can fail like a gone client."""
+
+    def __init__(self, send_error: BaseException | None = None) -> None:
+        self.sent: list[str] = []
+        self._send_error = send_error
+
+    async def receive(self) -> dict[str, Any]:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def send_text(self, text: str) -> None:
+        if self._send_error is not None:
+            raise self._send_error
+        self.sent.append(text)
+
+
+class _StubWorker:
+    """The `_Worker` protocol without a thread. `alive` is what `is_alive` returns."""
+
+    def __init__(self, *, alive: bool, error: Any = None, started: bool = True) -> None:
+        self.queue: BoundedDropQueue[Any] = BoundedDropQueue()
+        self.stop_event = threading.Event()
+        self.error = error
+        self.ident = 1 if started else None
+        self.name = "stub-worker"
+        self._alive = alive
+        self.started = False
+        self.join_timeouts: list[float | None] = []
+
+    def start(self) -> None:
+        self.started = True
+
+    def join(self, timeout: float | None = None) -> None:
+        self.join_timeouts.append(timeout)
+
+    def is_alive(self) -> bool:
+        return self._alive
+
+
+def test_pump_a_vanished_client_stops_the_worker_and_ends_quietly() -> None:
+    worker = _StubWorker(alive=True)
+    worker.queue.put(FakeMessage(offset=1))
+    ws = _SilentWs(send_error=WebSocketDisconnect())
+
+    end = asyncio.run(stream_api._pump(ws, worker.queue, worker, worker.stop_event))  # type: ignore[arg-type]
+
+    assert end is stream_api._CLIENT_GONE
+    assert worker.stop_event.is_set()
+
+
+def test_pump_a_stop_set_by_the_registry_ends_with_cluster_changed() -> None:
+    worker = _StubWorker(alive=True)
+    worker.stop_event.set()
+    ws = _SilentWs()
+
+    end = asyncio.run(stream_api._pump(ws, worker.queue, worker, worker.stop_event))  # type: ignore[arg-type]
+
+    assert end is stream_api._CLUSTER_CHANGED
+
+
+def test_pump_a_dead_worker_without_an_error_ends_with_an_unexpected_end_frame() -> None:
+    worker = _StubWorker(alive=False)
+    ws = _SilentWs()
+
+    end = asyncio.run(stream_api._pump(ws, worker.queue, worker, worker.stop_event))  # type: ignore[arg-type]
+
+    assert end.code == 1011
+    assert end.frame is not None
+    assert end.frame["type"] == "error"
+    assert "ended unexpectedly" in end.frame["message"]
+
+
+def test_pump_flushes_a_dead_workers_queue_before_reporting_its_error() -> None:
+    error = BrokerError("boom")
+    worker = _StubWorker(alive=False, error=error)
+    worker.queue.put(FakeMessage(offset=7))
+    ws = _SilentWs()
+
+    end = asyncio.run(stream_api._pump(ws, worker.queue, worker, worker.stop_event))  # type: ignore[arg-type]
+
+    assert [m["offset"] for m in json.loads(ws.sent[0])["items"]] == [7]
+    assert end.code == 1011
+    assert end.frame is not None
+    assert end.frame["message"] == "boom"
+
+
+def test_run_warns_when_the_worker_does_not_stop_in_time(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(stream_api, "JOIN_TIMEOUT_S", 0.01)
+    worker = _StubWorker(alive=True)
+    worker.stop_event.set()  # as if the registry closed the connection before the start
+    registry = type(
+        "Registry", (), {"register_stream": lambda *a: None, "unregister_stream": lambda *a: None}
+    )()
+
+    with caplog.at_level("WARNING", logger=stream_api.logger.name):
+        end = asyncio.run(stream_api._run(_SilentWs(), registry, "dev", worker))  # type: ignore[arg-type]
+
+    assert end is stream_api._CLUSTER_CHANGED
+    assert not worker.started
+    assert worker.join_timeouts == [0.01]
+    assert "did not stop in time" in caplog.text
