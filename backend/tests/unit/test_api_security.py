@@ -87,6 +87,15 @@ def test_same_origins(origin: str | None, host: str | None, scheme: str):
         ("localhost:5173", "localhost:5173", "http"),
         ("http://localhost:5173/path", "localhost:5173", "http"),
         ("file://", "127.0.0.1:8000", "http"),
+        ("http://:pw@localhost:5173", "localhost:5173", "http"),
+        ("http://localhost:5173/", "localhost:5173", "http"),
+        ("http://localhost:5173?x=1", "localhost:5173", "http"),
+        ("http://localhost:5173#frag", "localhost:5173", "http"),
+        ("http://localhost:5173", "localhost:5173", "ftp"),  # unknown request scheme
+        ("http://localhost:5173", "", "http"),
+        ("http://", "localhost", "http"),
+        ("http://[::1]:8000", "[::1]:8000", "ws"),
+        ("http://localhost:5173", "localhost:5173:1", "http"),
     ],
 )
 def test_cross_origins(origin: str, host: str | None, scheme: str):
