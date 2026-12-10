@@ -315,6 +315,14 @@ def test_resolve_targets_unresolvable_offset_is_an_error_not_a_bogus_reset() -> 
         resolve_targets(admin, "orders", "latest", None)
 
 
+def test_resolve_targets_surfaces_a_per_partition_offset_failure() -> None:
+    admin = FakeGroupAdmin(topics={"orders": 1}, latest={("orders", 0): 5})
+    admin.list_offsets_errors[("orders", 0)] = kafka_exc(KafkaError._TRANSPORT)
+
+    with pytest.raises(BrokerError):
+        resolve_targets(admin, "orders", "latest", None)
+
+
 # --- reset -------------------------------------------------------------------------------------
 
 
@@ -601,6 +609,26 @@ def test_request_errors_come_before_the_group_state_check(
     assert caught.value.field == field
 
 
+@pytest.mark.parametrize("offsets", [None, {}])
+def test_to_offset_without_offsets_is_422_before_the_group_state_check(offsets) -> None:
+    admin = precise_admin(descriptions={"g": group_description("g", "STABLE")})
+
+    with pytest.raises(ValidationFailed) as caught:
+        preview_reset(admin, "g", "orders", "to_offset", None, offsets=offsets)
+    assert caught.value.field == "partitions"
+    assert "needs an offset" in caught.value.message
+    assert admin.alter_calls == []
+
+
+def test_shift_by_without_a_shift_is_422_with_its_message() -> None:
+    admin = precise_admin()
+
+    with pytest.raises(ValidationFailed) as caught:
+        preview_reset(admin, "g", "orders", "shift_by", None)
+    assert caught.value.field == "shift"
+    assert caught.value.message == "shift: required for shift_by"
+
+
 def test_preview_reports_uncommitted_partitions_as_current_none() -> None:
     admin = precise_admin(committed={"g": {}})
 
@@ -650,6 +678,19 @@ def test_create_with_committed_offsets_but_a_dead_state_is_409() -> None:
     with pytest.raises(Conflict) as caught:
         create_group(admin, "g", "orders", "latest")
     assert caught.value.code == "group_exists"
+    assert admin.alter_calls == []
+
+
+def test_create_does_not_swallow_other_not_found_errors() -> None:
+    admin = FakeGroupAdmin(
+        descriptions={"g": kafka_exc(KafkaError.UNKNOWN_TOPIC_OR_PART)},
+        topics={"orders": 1},
+        latest={("orders", 0): 4},
+    )
+
+    with pytest.raises(NotFound) as caught:
+        create_group(admin, "g", "orders", "latest")
+    assert caught.value.code == "topic_not_found"
     assert admin.alter_calls == []
 
 
