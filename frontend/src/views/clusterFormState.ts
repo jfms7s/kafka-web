@@ -87,7 +87,7 @@ export interface BuildContext {
   hasSavedTruststore: boolean
 }
 
-export type BuildResult = { ok: true; input: ClusterInput } | { ok: false; problems: FieldErrors }
+type BuildResult = { ok: true; input: ClusterInput } | { ok: false; problems: FieldErrors }
 
 type ExtraParse = ReturnType<typeof parseExtra>
 
