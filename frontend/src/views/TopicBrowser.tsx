@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { topicsPath, useTopics } from '../api/hooks/topics'
-import { ListStatus } from '../components/ListStatus'
+import { ListFilter, ListStatus } from '../components/ListControls'
 import { BUTTON, TABLE, TH } from '../components/styles'
 
 export function TopicBrowser() {
@@ -26,21 +26,13 @@ export function TopicBrowser() {
         </button>
       </div>
 
-      <div className="mt-4 flex items-center gap-4">
-        <input
-          type="search"
-          aria-label="Filter topics"
-          placeholder="Filter topics…"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          className="w-full max-w-sm rounded border border-slate-300 px-3 py-1.5 text-sm"
-        />
-        {topics && visible && (
-          <p className="text-sm text-slate-500">
-            {needle ? `${visible.length} of ${topics.length} topics` : `${topics.length} topics`}
-          </p>
-        )}
-      </div>
+      <ListFilter
+        noun="topics"
+        filter={filter}
+        onFilter={setFilter}
+        total={topics?.length}
+        visible={visible?.length}
+      />
 
       <ListStatus
         noun="topics"

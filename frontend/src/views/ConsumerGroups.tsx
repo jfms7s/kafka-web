@@ -9,7 +9,7 @@ import { useTopics } from '../api/hooks/topics'
 import { useWriteGuard } from '../api/hooks/writeGuard'
 import { Field } from '../components/Field'
 import { GroupStateBadge } from '../components/GroupStateBadge'
-import { ListStatus } from '../components/ListStatus'
+import { ListFilter, ListStatus } from '../components/ListControls'
 import { useToast } from '../components/Toasts'
 import { WriteButton } from '../components/WriteGuarded'
 import { BUTTON, INPUT, TABLE, TH } from '../components/styles'
@@ -49,17 +49,13 @@ export function ConsumerGroups() {
         <CreateGroupForm cluster={cluster} onDone={() => setCreating(false)} />
       )}
 
-      <div className="mt-4 flex items-center gap-4">
-        <input
-          type="search"
-          aria-label="Filter groups"
-          placeholder="Filter groups…"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          className="w-full max-w-sm rounded border border-slate-300 px-3 py-1.5 text-sm"
-        />
-        <GroupCount groups={groups} visible={visible} filtered={needle !== ''} />
-      </div>
+      <ListFilter
+        noun="groups"
+        filter={filter}
+        onFilter={setFilter}
+        total={groups?.length}
+        visible={visible?.length}
+      />
 
       <ListStatus
         noun="groups"
@@ -72,20 +68,6 @@ export function ConsumerGroups() {
       {visible && visible.length > 0 && <GroupsTable cluster={cluster} groups={visible} />}
     </div>
   )
-}
-
-function GroupCount({
-  groups,
-  visible,
-  filtered,
-}: {
-  groups?: GroupRow[]
-  visible?: GroupRow[]
-  filtered: boolean
-}) {
-  if (!groups || !visible) return null
-  const label = filtered ? `${visible.length} of ${groups.length} groups` : `${groups.length} groups`
-  return <p className="text-sm text-slate-500">{label}</p>
 }
 
 type GroupRow = NonNullable<ReturnType<typeof useGroups>['data']>[number]

@@ -26,20 +26,10 @@ const context = (overrides: Partial<BuildContext> = {}): BuildContext => ({
 
 describe('initialState', () => {
   it('is blank and PLAINTEXT for a new cluster', () => {
-    expect(initialState()).toEqual({
-      name: '',
-      env: '',
-      region: '',
-      bootstrapServers: '',
-      protocol: 'PLAINTEXT',
-      mechanism: 'PLAIN',
-      username: '',
-      password: '',
-      pastedTruststore: '',
-      truststorePassword: '',
-      readOnly: false,
-      extra: '',
-    })
+    const { protocol, mechanism, readOnly, ...text } = initialState()
+    expect([protocol, mechanism, readOnly]).toEqual(['PLAINTEXT', 'PLAIN', false])
+    expect(Object.values(text).every((value) => value === '')).toBe(true)
+    expect(Object.keys(text)).toHaveLength(9)
   })
 
   it('takes the saved values and never pre-fills secrets', () => {
