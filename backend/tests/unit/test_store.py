@@ -963,7 +963,7 @@ def test_failed_atomic_write_removes_its_temp_file_and_keeps_the_original(
     store.create(plaintext())
     before = yaml_text(root)
 
-    def replace_fails(src, dst):
+    def replace_fails(*args):
         raise OSError(errno.EIO, "Input/output error")
 
     monkeypatch.setattr("kafka_web.config.store.os.replace", replace_fails)
