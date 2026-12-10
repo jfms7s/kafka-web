@@ -225,20 +225,25 @@ class ResetRequest(BaseModel):
         ids = [entry.partition for entry in entries]
         if len(set(ids)) != len(ids):
             raise ValidationFailed("partitions: a partition is listed twice", field="partitions")
-        if self.strategy == "to_offset":
-            if not entries or any(entry.offset is None for entry in entries):
-                raise ValidationFailed(
-                    "partitions: to_offset needs an offset for each partition", field="partitions"
-                )
-        elif any(entry.offset is not None for entry in entries):
-            raise ValidationFailed(
-                "partitions: an offset is only allowed with to_offset", field="partitions"
-            )
+        self._check_partition_offsets(entries)
         if (self.strategy == "shift_by") != (self.shift is not None):
             raise ValidationFailed(
                 "shift: required for shift_by and only allowed there", field="shift"
             )
         return self
+
+    def _check_partition_offsets(self, entries: list[PartitionTargetRequest]) -> None:
+        """`to_offset` needs an offset on every entry; every other strategy forbids them."""
+        offsets = [entry.offset for entry in entries]
+        if self.strategy != "to_offset":
+            if any(offset is not None for offset in offsets):
+                raise ValidationFailed(
+                    "partitions: an offset is only allowed with to_offset", field="partitions"
+                )
+        elif not entries or None in offsets:
+            raise ValidationFailed(
+                "partitions: to_offset needs an offset for each partition", field="partitions"
+            )
 
     def service_args(self) -> dict:
         """Keyword arguments for `reset_offsets` / `preview_reset`."""

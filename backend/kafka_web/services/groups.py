@@ -261,6 +261,29 @@ def _resolved(
     return offsets
 
 
+def _require_timestamp(timestamp: int | None) -> int:
+    if timestamp is None or timestamp < 0:
+        raise ValidationFailed(
+            "timestamp: a non-negative epoch-milliseconds value is required", field="timestamp"
+        )
+    return timestamp
+
+
+def _timestamp_offsets(
+    admin: AdminClient, topic: str, partitions: list[int], timestamp: int, timeout: float
+) -> dict[int, int]:
+    """The first offset at or after `timestamp`; partitions with none get their end offset."""
+    offsets = _resolved(
+        admin, topic, {p: OffsetSpec.for_timestamp(timestamp) for p in partitions}, timeout
+    )
+    past_the_end = [p for p, offset in offsets.items() if offset < 0]
+    offsets.update(_resolved(admin, topic, {p: OffsetSpec.latest() for p in past_the_end}, timeout))
+    return offsets
+
+
+_BOUNDARY_SPECS = {"earliest": OffsetSpec.earliest, "latest": OffsetSpec.latest}
+
+
 def _strategy_offsets(
     admin: AdminClient,
     topic: str,
@@ -270,26 +293,13 @@ def _strategy_offsets(
     timeout: float,
 ) -> dict[int, int]:
     """The offset `strategy` selects on each of `partitions`."""
-    if strategy == "timestamp" and (timestamp is None or timestamp < 0):
-        raise ValidationFailed(
-            "timestamp: a non-negative epoch-milliseconds value is required", field="timestamp"
+    if strategy == "timestamp":
+        offsets = _timestamp_offsets(
+            admin, topic, partitions, _require_timestamp(timestamp), timeout
         )
-    match strategy:
-        case "earliest":
-            offsets = _resolved(
-                admin, topic, {p: OffsetSpec.earliest() for p in partitions}, timeout
-            )
-        case "latest":
-            offsets = _resolved(admin, topic, {p: OffsetSpec.latest() for p in partitions}, timeout)
-        case "timestamp":
-            assert timestamp is not None
-            offsets = _resolved(
-                admin, topic, {p: OffsetSpec.for_timestamp(timestamp) for p in partitions}, timeout
-            )
-            past_the_end = [p for p, offset in offsets.items() if offset < 0]
-            offsets.update(
-                _resolved(admin, topic, {p: OffsetSpec.latest() for p in past_the_end}, timeout)
-            )
+    else:
+        spec = _BOUNDARY_SPECS[strategy]
+        offsets = _resolved(admin, topic, {p: spec() for p in partitions}, timeout)
     unresolved = [p for p in partitions if offsets.get(p, -1) < 0]
     if unresolved:
         raise BrokerError(f"Could not resolve the {strategy} offset of partitions {unresolved}")
@@ -339,60 +349,63 @@ def _clamped_offsets(
     return out
 
 
-def _plan_reset(
-    admin: AdminClient,
-    group_id: str,
-    topic: str,
+def _require_valid_reset_request(
     strategy: ResetStrategy,
     timestamp: int | None,
-    timeout: float,
-    *,
-    partitions: Collection[int] | None,
     offsets: Mapping[int, int] | None,
     shift: int | None,
-) -> list[ResetTarget]:
-    """Where a reset would move each chosen partition.
-
-    Request errors (422) come before the group-state check (409), so a bad request is reported
-    as such whatever state the group is in.
-    """
-    if strategy == "timestamp" and (timestamp is None or timestamp < 0):
-        raise ValidationFailed(
-            "timestamp: a non-negative epoch-milliseconds value is required", field="timestamp"
-        )
+) -> None:
+    """The 422s a reset request can earn on its own, before any broker call."""
+    if strategy == "timestamp":
+        _require_timestamp(timestamp)
     if strategy == "to_offset" and not offsets:
         raise ValidationFailed(
             "partitions: to_offset needs an offset for each partition", field="partitions"
         )
     if strategy == "shift_by" and shift is None:
         raise ValidationFailed("shift: required for shift_by", field="shift")
-    requested = list(offsets) if strategy == "to_offset" and offsets else partitions
-    chosen = _chosen_partitions(admin, topic, requested, timeout)
-    _require_empty(_describe(admin, group_id, timeout), group_id)
-    committed = {
-        p: offset
-        for (t, p), offset in _committed_offsets(admin, group_id, timeout).items()
-        if t == topic and offset >= 0
-    }
+
+
+def _shifted_offsets(
+    admin: AdminClient,
+    topic: str,
+    chosen: list[int],
+    committed: Mapping[int, int],
+    shift: int,
+    timeout: float,
+) -> dict[int, tuple[int, bool]]:
+    """Each chosen partition's committed offset moved by `shift` and clamped."""
+    missing = [p for p in chosen if p not in committed]
+    if missing:
+        raise ValidationFailed(
+            f"partitions: partition {', '.join(map(str, missing))} of {topic!r} has no "
+            "committed offset to shift from",
+            field="partitions",
+        )
+    return _clamped_offsets(admin, topic, {p: committed[p] + shift for p in chosen}, timeout)
+
+
+def _reset_destinations(
+    admin: AdminClient,
+    topic: str,
+    chosen: list[int],
+    committed: Mapping[int, int],
+    strategy: ResetStrategy,
+    timestamp: int | None,
+    timeout: float,
+    *,
+    offsets: Mapping[int, int] | None,
+    shift: int | None,
+) -> dict[int, tuple[int, bool]]:
+    """Each chosen partition's new offset and whether it was clamped into the log."""
     if strategy == "to_offset":
         assert offsets is not None
-        resolved = _clamped_offsets(admin, topic, {p: offsets[p] for p in chosen}, timeout)
-    elif strategy == "shift_by":
+        return _clamped_offsets(admin, topic, {p: offsets[p] for p in chosen}, timeout)
+    if strategy == "shift_by":
         assert shift is not None
-        missing = [p for p in chosen if p not in committed]
-        if missing:
-            raise ValidationFailed(
-                f"partitions: partition {', '.join(map(str, missing))} of {topic!r} has no "
-                "committed offset to shift from",
-                field="partitions",
-            )
-        resolved = _clamped_offsets(
-            admin, topic, {p: committed[p] + shift for p in chosen}, timeout
-        )
-    else:
-        selected = _strategy_offsets(admin, topic, chosen, strategy, timestamp, timeout)
-        resolved = {p: (selected[p], False) for p in chosen}
-    return [ResetTarget(topic, p, committed.get(p), resolved[p][0], resolved[p][1]) for p in chosen]
+        return _shifted_offsets(admin, topic, chosen, committed, shift, timeout)
+    selected = _strategy_offsets(admin, topic, chosen, strategy, timestamp, timeout)
+    return {p: (selected[p], False) for p in chosen}
 
 
 def _alter(
@@ -425,18 +438,23 @@ def preview_reset(
     `partitions` limits the reset (None: every partition); `to_offset` takes its partitions from
     `offsets`; `shift_by` moves each committed offset by `shift`. Targets outside a partition's
     [earliest, end] are clamped into it and flagged.
+
+    Request errors (422) come before the group-state check (409), so a bad request is reported
+    as such whatever state the group is in.
     """
-    return _plan_reset(
-        admin,
-        group_id,
-        topic,
-        strategy,
-        timestamp,
-        timeout,
-        partitions=partitions,
-        offsets=offsets,
-        shift=shift,
+    _require_valid_reset_request(strategy, timestamp, offsets, shift)
+    requested = list(offsets) if strategy == "to_offset" and offsets else partitions
+    chosen = _chosen_partitions(admin, topic, requested, timeout)
+    _require_empty(_describe(admin, group_id, timeout), group_id)
+    committed = {
+        p: offset
+        for (t, p), offset in _committed_offsets(admin, group_id, timeout).items()
+        if t == topic and offset >= 0
+    }
+    resolved = _reset_destinations(
+        admin, topic, chosen, committed, strategy, timestamp, timeout, offsets=offsets, shift=shift
     )
+    return [ResetTarget(topic, p, committed.get(p), resolved[p][0], resolved[p][1]) for p in chosen]
 
 
 def reset_offsets(
@@ -452,7 +470,7 @@ def reset_offsets(
     shift: int | None = None,
 ) -> list[Offset]:
     """Commit the planned targets (see `preview_reset`); partitions not chosen are untouched."""
-    plan = _plan_reset(
+    plan = preview_reset(
         admin,
         group_id,
         topic,
