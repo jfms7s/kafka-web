@@ -11,6 +11,7 @@ import pytest
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import pkcs12
 
 from kafka_web.config import truststore
@@ -565,3 +566,136 @@ def test_pem_with_only_trusted_certificate_blocks_says_how_to_fix_it(certs):
     assert exc.value.field == "truststore"
     assert "TRUSTED CERTIFICATE" in exc.value.message
     assert "openssl x509" in exc.value.message
+
+
+# DER parsing helpers. They read untrusted keystores, so every malformed shape must be a
+# ValueError.
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (b"\x04\x00", [(0x04, b"")]),
+        (b"\x04\x02ab\x30\x01c", [(0x04, b"ab"), (0x30, b"c")]),
+        (b"\x04\x81\x03abc", [(0x04, b"abc")]),
+        (b"\x04\x82\x00\x03abc", [(0x04, b"abc")]),
+        (b"\x04\x84\x00\x00\x00\x01a", [(0x04, b"a")]),
+        (b"\x04\x81\x80" + b"x" * 128, [(0x04, b"x" * 128)]),
+    ],
+)
+def test_der_items_splits_elements(data, expected):
+    assert truststore._der_items(data) == expected
+
+
+def test_der_items_limit_stops_after_n_elements_and_ignores_the_rest():
+    data = b"\x04\x01a\x04\x01b\x04\xff"  # trailing element would be truncated if parsed
+
+    assert truststore._der_items(data, limit=1) == [(0x04, b"a")]
+    assert truststore._der_items(data, limit=2) == [(0x04, b"a"), (0x04, b"b")]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",  # empty
+        b"\x04",  # header cut short
+        b"\x04\x01a\x04",  # second header cut short
+        b"\x1f\x01a",  # multi-byte tag
+        b"\x04\x80",  # indefinite length
+        b"\x04\x81",  # length bytes missing
+        b"\x04\x85\x00\x00\x00\x00\x01a",  # length-of-length above 4
+        b"\x04\x82\x00",  # length bytes cut short
+        b"\x04\x05abc",  # contents truncated
+        b"\x04\x81\xff" + b"x" * 10,  # long form, contents truncated
+    ],
+)
+def test_der_items_rejects_malformed_input(data):
+    with pytest.raises(ValueError):
+        truststore._der_items(data)
+
+
+def test_der_items_limit_zero_is_empty_der():
+    with pytest.raises(ValueError, match="empty DER"):
+        truststore._der_items(b"\x04\x01a", limit=0)
+
+
+def test_der_expect_and_one():
+    assert truststore._der_expect((0x04, b"a"), 0x04) == b"a"
+    with pytest.raises(ValueError, match="tag"):
+        truststore._der_expect((0x04, b"a"), 0x30)
+    assert truststore._der_one(b"\x30\x01a\x04\x01b", 0x30) == b"a"
+    with pytest.raises(ValueError):
+        truststore._der_one(b"\x04\x01a", 0x30)
+
+
+_OID_3DES = bytes.fromhex("2a864886f70d010c0103")  # pbeWithSHAAnd3-KeyTripleDES-CBC
+_OID_PBES2 = bytes.fromhex("2a864886f70d01050d")
+
+
+def _pkcs12_with_key(password: str, pbe: pkcs12.PBES) -> bytes:
+    encryption = (
+        serialization.PrivateFormat.PKCS12.encryption_builder()
+        .key_cert_algorithm(pbe)
+        .build(password.encode())
+    )
+    return pkcs12.serialize_key_and_certificates(
+        name=b"k",
+        key=ec.generate_private_key(ec.SECP256R1()),
+        cert=None,
+        cas=None,
+        encryption_algorithm=encryption,
+    )
+
+
+def _pbe_oids_of(data: bytes) -> list[bytes]:
+    _, auth_safe = truststore._der_items(truststore._der_one(data, 0x30))[:2]
+    _, wrapped = truststore._der_items(truststore._der_expect(auth_safe, 0x30))[:2]
+    octets = truststore._der_one(truststore._der_expect(wrapped, 0xA0), 0x04)
+    return list(truststore._pbe_oids(truststore._der_one(octets, 0x30)))
+
+
+def test_pbe_oids_reads_the_algorithm_of_encrypted_certificates(certs):
+    data = _pkcs12_with(certs.ca_cert, "pw", pkcs12.PBES.PBESv1SHA1And3KeyTripleDESCBC)
+
+    assert _pbe_oids_of(data) == [_OID_3DES]
+
+
+def test_pbe_oids_reads_the_algorithm_of_shrouded_keys():
+    data = _pkcs12_with_key("pw", pkcs12.PBES.PBESv2SHA256AndAES256CBC)
+
+    assert _OID_PBES2 in _pbe_oids_of(data)
+
+
+def test_pbe_oids_skips_unencrypted_certificate_bags(certs):
+    assert _pbe_oids_of(make_pkcs12_truststore([certs.ca_cert], None)) == []
+
+
+def test_uses_legacy_pbe_is_true_for_the_rc2_fixture():
+    assert truststore._uses_legacy_pbe(_RC2_PKCS12.read_bytes()) is True
+
+
+def test_uses_legacy_pbe_is_false_for_modern_3des_and_plain(certs):
+    for pbe in (pkcs12.PBES.PBESv2SHA256AndAES256CBC, pkcs12.PBES.PBESv1SHA1And3KeyTripleDESCBC):
+        assert truststore._uses_legacy_pbe(_pkcs12_with(certs.ca_cert, "pw", pbe)) is False
+    assert truststore._uses_legacy_pbe(make_pkcs12_truststore([certs.ca_cert], None)) is False
+    assert truststore._uses_legacy_pbe(make_pkcs12_truststore([certs.ca_cert], "pw")) is False
+
+
+def test_uses_legacy_pbe_is_false_for_a_keystore_with_a_modern_key():
+    data = _pkcs12_with_key("pw", pkcs12.PBES.PBESv2SHA256AndAES256CBC)
+
+    assert truststore._uses_legacy_pbe(data) is False
+
+
+def test_uses_legacy_pbe_is_false_for_a_non_data_authenticated_safe():
+    content_info = b"\x30\x0b\x06\x09" + truststore._OID_ENCRYPTED_DATA
+    pfx = b"\x30" + bytes([3 + len(content_info)]) + b"\x02\x01\x03" + content_info
+
+    assert truststore._uses_legacy_pbe(pfx) is False
+
+
+def test_uses_legacy_pbe_treats_malformed_input_as_no():
+    data = _RC2_PKCS12.read_bytes()
+
+    assert all(truststore._uses_legacy_pbe(data[:cut]) is False for cut in range(len(data)))
+    assert truststore._uses_legacy_pbe(b"garbage") is False
