@@ -83,6 +83,16 @@ def build_client_config(
     if cfg.uses_tls:
         conf["ssl.ca.location"] = str(ca_location)
     conf["client.id"] = CLIENT_ID
+    conf.update(_allowed_extra(cfg))
+    if cfg.uses_tls:
+        # Forced after `extra`, like FORCED: TLS verification can't be turned off.
+        # Old clusters.yaml entries may still carry an opt-out; this value wins over it.
+        conf.update(TLS_VERIFICATION)
+    return conf
+
+
+def _allowed_extra(cfg: ClusterConfig) -> dict[str, str]:
+    """`cfg.extra` limited to `ALLOWED_EXTRA_KEYS`; refuses keys that load code."""
     # Validation already rejects these; refuse again so no path can hand them to librdkafka.
     if blocked := [key for key in cfg.extra if loads_code(key)]:
         raise ValueError(f"extra holds properties that load code: {', '.join(blocked)}")
@@ -92,12 +102,7 @@ def build_client_config(
             logger.warning(
                 "Ignoring extra property %r of cluster %r: not in the allowed list", key, cfg.name
             )
-    conf.update({k: v for k, v in cfg.extra.items() if k in ALLOWED_EXTRA_KEYS})
-    if cfg.uses_tls:
-        # Forced after `extra`, like FORCED: TLS verification can't be turned off.
-        # Old clusters.yaml entries may still carry an opt-out; this value wins over it.
-        conf.update(TLS_VERIFICATION)
-    return conf
+    return {k: v for k, v in cfg.extra.items() if k in ALLOWED_EXTRA_KEYS}
 
 
 def base_config(
