@@ -29,11 +29,7 @@ export function ConsumerGroups() {
       <div className="flex items-center justify-between gap-4">
         <h1 className="text-2xl font-semibold text-slate-900">Consumer Groups</h1>
         <div className="flex items-center gap-2">
-          {!creating && (
-            <WriteButton guard={guard} onClick={() => setCreating(true)} className={BUTTON}>
-              Create group
-            </WriteButton>
-          )}
+          <CreateGroupButton guard={guard} creating={creating} onCreate={() => setCreating(true)} />
           <button
             type="button"
             onClick={() => void refetch()}
@@ -67,6 +63,24 @@ export function ConsumerGroups() {
 
       {visible && visible.length > 0 && <GroupsTable cluster={cluster} groups={visible} />}
     </div>
+  )
+}
+
+/** The Create group button, hidden while the create form is open. */
+function CreateGroupButton({
+  guard,
+  creating,
+  onCreate,
+}: {
+  guard: ReturnType<typeof useWriteGuard>
+  creating: boolean
+  onCreate: () => void
+}) {
+  if (creating) return null
+  return (
+    <WriteButton guard={guard} onClick={onCreate} className={BUTTON}>
+      Create group
+    </WriteButton>
   )
 }
 
