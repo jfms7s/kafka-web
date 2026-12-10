@@ -113,6 +113,43 @@ _DOTTED_NUMBERS = re.compile(r"[0-9.]+")
 _PORT = re.compile(r"[0-9]{1,5}")
 
 
+def _bracketed_host_port(entry: str) -> tuple[str | None, str]:
+    """`(problem, port)` for a `[IPv6]:port` entry."""
+    address, bracket, rest = entry[1:].partition("]")
+    if not bracket or not rest.startswith(":"):
+        return "is not host:port ([IPv6]:port)", ""
+    if "%" in address:
+        # ipaddress accepts any text as a zone id, which would let arbitrary bytes through.
+        return "is not a valid IPv6 address in brackets (no zone id)", ""
+    try:
+        ipaddress.IPv6Address(address)
+    except ValueError:
+        return "is not a valid IPv6 address in brackets", ""
+    return None, rest[1:]
+
+
+def _plain_host_problem(host: str) -> str | None:
+    if _DOTTED_NUMBERS.fullmatch(host):
+        try:
+            ipaddress.IPv4Address(host)
+        except ValueError:
+            return "host is not a valid IPv4 address"
+        return None
+    if not _HOSTNAME.fullmatch(host):
+        return "host is not a valid host name or IP address"
+    return None
+
+
+def _plain_host_port(entry: str) -> tuple[str | None, str]:
+    """`(problem, port)` for a `host:port` entry (host name or IPv4 address)."""
+    host, colon, port = entry.rpartition(":")
+    if not colon:
+        return "is not host:port", ""
+    if ":" in host:
+        return "is not host:port (write an IPv6 address in brackets, as [::1]:9092)", ""
+    return _plain_host_problem(host), port
+
+
 def _bootstrap_entry_problem(entry: str) -> str | None:
     """Why one `host:port` entry is invalid, or None. Never echoes the entry."""
     if not entry:
@@ -123,31 +160,9 @@ def _bootstrap_entry_problem(entry: str) -> str | None:
         # librdkafka parses a scheme as that broker's security protocol, which could bypass
         # `security_protocol` (as `extra` may not set `security.protocol`).
         return "is not host:port (no scheme prefix such as PLAINTEXT://)"
-    if entry.startswith("["):
-        address, bracket, rest = entry[1:].partition("]")
-        if not bracket or not rest.startswith(":"):
-            return "is not host:port ([IPv6]:port)"
-        if "%" in address:
-            # ipaddress accepts any text as a zone id, which would let arbitrary bytes through.
-            return "is not a valid IPv6 address in brackets (no zone id)"
-        try:
-            ipaddress.IPv6Address(address)
-        except ValueError:
-            return "is not a valid IPv6 address in brackets"
-        port = rest[1:]
-    else:
-        host, colon, port = entry.rpartition(":")
-        if not colon:
-            return "is not host:port"
-        if ":" in host:
-            return "is not host:port (write an IPv6 address in brackets, as [::1]:9092)"
-        if _DOTTED_NUMBERS.fullmatch(host):
-            try:
-                ipaddress.IPv4Address(host)
-            except ValueError:
-                return "host is not a valid IPv4 address"
-        elif not _HOSTNAME.fullmatch(host):
-            return "host is not a valid host name or IP address"
+    problem, port = (_bracketed_host_port if entry.startswith("[") else _plain_host_port)(entry)
+    if problem is not None:
+        return problem
     if not _PORT.fullmatch(port) or not 1 <= int(port) <= 65535:
         return "port must be a number from 1 to 65535"
     return None

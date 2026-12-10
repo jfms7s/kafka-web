@@ -924,3 +924,52 @@ def test_list_entry_with_a_bootstrap_list_the_api_rejects_still_loads(
         "  - {name: dev, env: dev, bootstrap_servers: 'b1:9092'}\n",
     )
     assert [c.bootstrap_servers for c in store.list()] == ["PLAINTEXT://b1", "b1:9092"]
+
+
+def test_list_entry_with_non_string_keys_raises_config_file_invalid(
+    store: ClusterStore, root: Path
+):
+    write_yaml(root, "clusters:\n  - {name: dev, 5: x}\n")
+    with pytest.raises(ConfigFileInvalid) as exc:
+        store.list()
+    assert exc.value.message == "clusters.yaml entry 1 ('dev'): keys must be strings"
+
+
+@pytest.mark.parametrize("failing_call", ["mkdir", "chmod"])
+def test_config_dir_error_that_is_not_a_user_fixable_one_propagates(
+    store: ClusterStore, root: Path, monkeypatch, failing_call: str
+):
+    root.mkdir()
+    real = getattr(Path, failing_call)
+
+    def disk_error(self, *args, **kw):
+        if self == root:
+            raise OSError(errno.EIO, "Input/output error", str(self))
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(Path, failing_call, disk_error)
+
+    with pytest.raises(OSError) as exc:
+        store.create(plaintext())
+
+    assert not isinstance(exc.value, ConfigFileInvalid)
+    assert exc.value.errno == errno.EIO
+    assert not (root / "clusters.yaml").exists()
+
+
+def test_failed_atomic_write_removes_its_temp_file_and_keeps_the_original(
+    store: ClusterStore, root: Path, monkeypatch
+):
+    store.create(plaintext())
+    before = yaml_text(root)
+
+    def replace_fails(*args):
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr("kafka_web.config.store.os.replace", replace_fails)
+
+    with pytest.raises(OSError):
+        store.create(plaintext("other"))
+
+    assert yaml_text(root) == before
+    assert [p.name for p in root.iterdir() if p.name.endswith(".tmp")] == []

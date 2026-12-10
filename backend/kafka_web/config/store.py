@@ -67,6 +67,10 @@ def _secret_value(secret: Any) -> str | None:
     return (secret.get_secret_value() if secret is not None else "") or None
 
 
+def _sasl_password_required(message: str) -> ValidationFailed:
+    return ValidationFailed(message, code="sasl_password_required", field="sasl_password")
+
+
 def _write_atomic(path: Path, content: str | bytes) -> None:
     data = content.encode("utf-8") if isinstance(content, str) else content
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -196,55 +200,59 @@ class ClusterStore:
                 field="name",
             )
         fields = inp.model_dump(include=BASE_FIELDS)
-
-        pem: str | None = None
-        truststore: str | None = None
-        if inp.uses_tls:
-            b64 = (inp.truststore_base64 or "").strip()
-            if b64:
-                pem = truststore_b64_to_pem(b64, _secret_value(inp.truststore_password))
-                truststore = self._pem_relpath(inp.name)
-            elif (
-                existing is not None
-                and existing.uses_tls
-                and existing.truststore
-                and self.truststore_summary(existing) is not None
-            ):
-                truststore = existing.truststore
-            else:
-                raise ValidationFailed(
-                    "truststore: a truststore is required for SSL protocols",
-                    code="truststore_required",
-                    field="truststore",
-                )
-
-        password: str | None = None
-        if inp.uses_sasl:
-            password = _secret_value(inp.sasl_password)
-            if password is None and not (existing is not None and existing.uses_sasl):
-                raise ValidationFailed(
-                    "sasl_password: required for SASL protocols",
-                    code="sasl_password_required",
-                    field="sasl_password",
-                )
-            if password is None and self.sasl_password(existing) is None:
-                # "Keep the saved password" only works if there is one; KeyringUnavailable
-                # propagates as its own 500.
-                raise ValidationFailed(
-                    "sasl_password: no saved password to keep; enter it again",
-                    code="sasl_password_required",
-                    field="sasl_password",
-                )
-            if password is None and not _same_sasl_target(inp, existing):
-                # The stored secret only ever goes to the brokers it was saved for.
-                raise ValidationFailed(
-                    "sasl_password: re-enter the password when changing the bootstrap servers, "
-                    "protocol or mechanism",
-                    code="sasl_password_required",
-                    field="sasl_password",
-                )
-
+        pem, truststore = self._materialize_truststore(inp, existing)
+        password = self._materialize_password(inp, existing)
         return ClusterConfig(**fields, truststore=truststore), pem, password
+
+    def _materialize_truststore(
+        self, inp: ClusterInput, existing: ClusterConfig | None
+    ) -> tuple[str | None, str | None]:
+        """`(pem, truststore path)` for `inp`: a new PEM from an upload, the existing path when
+        the saved truststore is still usable, or ValidationFailed. `(None, None)` without TLS."""
+        if not inp.uses_tls:
+            return None, None
+        b64 = (inp.truststore_base64 or "").strip()
+        if b64:
+            pem = truststore_b64_to_pem(b64, _secret_value(inp.truststore_password))
+            return pem, self._pem_relpath(inp.name)
+        if (
+            existing is not None
+            and existing.uses_tls
+            and existing.truststore
+            and self.truststore_summary(existing) is not None
+        ):
+            return None, existing.truststore
+        raise ValidationFailed(
+            "truststore: a truststore is required for SSL protocols",
+            code="truststore_required",
+            field="truststore",
+        )
+
+    def _materialize_password(
+        self, inp: ClusterInput, existing: ClusterConfig | None
+    ) -> str | None:
+        """The new SASL password, or None to keep the saved one; ValidationFailed if the saved
+        one cannot be kept."""
+        if not inp.uses_sasl:
+            return None
+        password = _secret_value(inp.sasl_password)
+        if password is not None:
+            return password
+        if not (existing is not None and existing.uses_sasl):
+            raise _sasl_password_required("sasl_password: required for SASL protocols")
+        if self.sasl_password(existing) is None:
+            # "Keep the saved password" only works if there is one; KeyringUnavailable
+            # propagates as its own 500.
+            raise _sasl_password_required(
+                "sasl_password: no saved password to keep; enter it again"
+            )
+        if not _same_sasl_target(inp, existing):
+            # The stored secret only ever goes to the brokers it was saved for.
+            raise _sasl_password_required(
+                "sasl_password: re-enter the password when changing the bootstrap servers, "
+                "protocol or mechanism"
+            )
+        return None
 
     def create(self, inp: ClusterInput) -> ClusterConfig:
         with self._lock:
@@ -275,12 +283,8 @@ class ClusterStore:
             if isinstance(inp, ClusterUpdate):
                 inp = inp.resolve(existing)
             cfg, pem, password = self.materialize(inp, existing=existing)
-            pem_path = self._pem_path(name)
             # Snapshot what the writes below replace, so a failed YAML write can put it back.
-            old_pem = (
-                _read_for_restore(pem_path, self._pem_relpath(name)) if pem is not None else None
-            )
-            old_password = self._secrets.get(name) if password is not None else None
+            old_pem, old_password = self._snapshot(name, replace_pem=pem, replace_secret=password)
             try:
                 if pem is not None:
                     self._write_pem(name, pem)
@@ -290,24 +294,45 @@ class ClusterStore:
             except BaseException:
                 # Best effort, and never at the cost of the original error.
                 if pem is not None:
-                    with contextlib.suppress(OSError):
-                        if old_pem is None:
-                            pem_path.unlink(missing_ok=True)
-                        else:
-                            _write_atomic(pem_path, old_pem)
+                    self._restore_pem(name, old_pem)
                 if password is not None:
-                    # Known limitation: if this restore fails, the old YAML keeps the new password.
-                    with contextlib.suppress(KeyringUnavailable):
-                        if old_password is None:
-                            self._secrets.delete(name)
-                        else:
-                            self._secrets.set(name, "sasl_password", old_password)
+                    self._restore_password(name, old_password)
                 raise
-            if existing.uses_tls and not cfg.uses_tls:
-                self._pem_path(name).unlink(missing_ok=True)
-            if existing.uses_sasl and not cfg.uses_sasl:
-                self._secrets.delete(name)
+            self._drop_unused(name, existing, cfg)
             return cfg
+
+    def _snapshot(
+        self, name: str, *, replace_pem: str | None, replace_secret: str | None
+    ) -> tuple[bytes | None, str | None]:
+        """The PEM bytes and secret about to be replaced (None for whatever is not replaced)."""
+        old_pem = None
+        if replace_pem is not None:
+            old_pem = _read_for_restore(self._pem_path(name), self._pem_relpath(name))
+        old_password = self._secrets.get(name) if replace_secret is not None else None
+        return old_pem, old_password
+
+    def _drop_unused(self, name: str, existing: ClusterConfig, cfg: ClusterConfig) -> None:
+        """Remove the PEM / secret of a cluster that no longer uses TLS / SASL."""
+        if existing.uses_tls and not cfg.uses_tls:
+            self._pem_path(name).unlink(missing_ok=True)
+        if existing.uses_sasl and not cfg.uses_sasl:
+            self._secrets.delete(name)
+
+    def _restore_pem(self, name: str, old_pem: bytes | None) -> None:
+        pem_path = self._pem_path(name)
+        with contextlib.suppress(OSError):
+            if old_pem is None:
+                pem_path.unlink(missing_ok=True)
+            else:
+                _write_atomic(pem_path, old_pem)
+
+    def _restore_password(self, name: str, old_password: str | None) -> None:
+        # Known limitation: if this restore fails, the old YAML keeps the new password.
+        with contextlib.suppress(KeyringUnavailable):
+            if old_password is None:
+                self._secrets.delete(name)
+            else:
+                self._secrets.set(name, "sasl_password", old_password)
 
     def delete(self, name: str) -> None:
         with self._lock:
@@ -365,38 +390,49 @@ class ClusterStore:
 
     @staticmethod
     def _parse(text: str) -> list[ClusterConfig]:
-        try:
-            doc = yaml.safe_load(text)
-        except yaml.MarkedYAMLError as exc:
-            line = exc.problem_mark.line + 1 if exc.problem_mark else "?"
-            raise ConfigFileInvalid(
-                f"{_YAML_NAME} is not valid YAML (line {line}): {exc.problem}"
-            ) from None
-        except (yaml.YAMLError, ValueError):  # ValueError: e.g. an impossible date like 2024-13-45
-            raise ConfigFileInvalid(f"{_YAML_NAME} is not valid YAML") from None
-
-        if doc is None:
-            return []
-        if not isinstance(doc, dict):
-            raise ConfigFileInvalid(f"{_YAML_NAME} must be a mapping with a 'clusters' list")
-        entries = doc.get("clusters")
-        if entries is None:
-            return []
-        if not isinstance(entries, list):
-            raise ConfigFileInvalid(f"{_YAML_NAME} must contain a 'clusters' list")
-
+        entries = _clusters_list(_load_yaml(text))
         clusters: list[ClusterConfig] = []
         for index, entry in enumerate(entries, start=1):
-            if not isinstance(entry, dict):
-                raise ConfigFileInvalid(f"{_YAML_NAME} entry {index} is not a mapping")
-            label = f"entry {index} ({entry.get('name')!r})"
-            try:
-                cfg = ClusterConfig(**entry)
-            except ValidationFailed as exc:
-                raise ConfigFileInvalid(f"{_YAML_NAME} {label}: {exc.message}") from None
-            except TypeError:  # non-string keys cannot be passed as keyword arguments
-                raise ConfigFileInvalid(f"{_YAML_NAME} {label}: keys must be strings") from None
-            if any(c.name == cfg.name for c in clusters):
-                raise ConfigFileInvalid(f"{_YAML_NAME} {label}: duplicate cluster name")
-            clusters.append(cfg)
+            clusters.append(_parse_entry(index, entry, clusters))
         return clusters
+
+
+def _load_yaml(text: str) -> Any:
+    try:
+        return yaml.safe_load(text)
+    except yaml.MarkedYAMLError as exc:
+        line = exc.problem_mark.line + 1 if exc.problem_mark else "?"
+        raise ConfigFileInvalid(
+            f"{_YAML_NAME} is not valid YAML (line {line}): {exc.problem}"
+        ) from None
+    except (yaml.YAMLError, ValueError):  # ValueError: e.g. an impossible date like 2024-13-45
+        raise ConfigFileInvalid(f"{_YAML_NAME} is not valid YAML") from None
+
+
+def _clusters_list(doc: Any) -> list[Any]:
+    """The `clusters` entries of a parsed document (empty when absent)."""
+    if doc is None:
+        return []
+    if not isinstance(doc, dict):
+        raise ConfigFileInvalid(f"{_YAML_NAME} must be a mapping with a 'clusters' list")
+    entries = doc.get("clusters")
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        raise ConfigFileInvalid(f"{_YAML_NAME} must contain a 'clusters' list")
+    return entries
+
+
+def _parse_entry(index: int, entry: Any, seen: list[ClusterConfig]) -> ClusterConfig:
+    if not isinstance(entry, dict):
+        raise ConfigFileInvalid(f"{_YAML_NAME} entry {index} is not a mapping")
+    label = f"entry {index} ({entry.get('name')!r})"
+    try:
+        cfg = ClusterConfig(**entry)
+    except ValidationFailed as exc:
+        raise ConfigFileInvalid(f"{_YAML_NAME} {label}: {exc.message}") from None
+    except TypeError:  # non-string keys cannot be passed as keyword arguments
+        raise ConfigFileInvalid(f"{_YAML_NAME} {label}: keys must be strings") from None
+    if any(c.name == cfg.name for c in seen):
+        raise ConfigFileInvalid(f"{_YAML_NAME} {label}: duplicate cluster name")
+    return cfg
