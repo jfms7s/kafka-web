@@ -3,9 +3,7 @@ import { api, unwrap } from '../client'
 import type { components } from '../schema'
 import { clustersKey } from './clusters'
 
-export type GroupSummary = components['schemas']['GroupSummaryView']
 export type GroupDetail = components['schemas']['GroupDetailView']
-export type GroupMember = components['schemas']['MemberView']
 export type GroupOffset = components['schemas']['OffsetView']
 export type CreateGroupRequest = components['schemas']['CreateGroupRequest']
 export type ResetStrategy = components['schemas']['ResetRequest']['strategy']
@@ -15,7 +13,7 @@ export type ResetTarget = components['schemas']['ResetTargetView']
 export const groupsPath = (cluster: string, group?: string) =>
   `/c/${encodeURIComponent(cluster)}/groups${group === undefined ? '' : `/${encodeURIComponent(group)}`}`
 
-export const groupsKey = (cluster: string) => [...clustersKey, cluster, 'groups'] as const
+const groupsKey = (cluster: string) => [...clustersKey, cluster, 'groups'] as const
 
 export const useGroups = (cluster: string) =>
   useQuery({
@@ -80,7 +78,7 @@ export interface ResetSpec {
   shift?: number
 }
 
-export interface ResetVars extends ResetSpec {
+interface ResetVars extends ResetSpec {
   /** The group id, typed by the user in the confirmation dialog. */
   confirm: string
 }

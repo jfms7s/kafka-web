@@ -1,6 +1,6 @@
 import type { Decoded, MessageView } from '../api/hooks/messages'
 
-export const PREVIEW_LENGTH = 120
+const PREVIEW_LENGTH = 120
 
 /** The text a decoded key/value is searched and previewed by ('' for null). */
 export const decodedText = (d: Decoded): string => d.data ?? ''

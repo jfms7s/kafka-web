@@ -862,7 +862,7 @@ def test_config_dir_owned_by_someone_else_is_config_file_invalid(
 
 def test_config_dir_that_cannot_be_created_says_so(store: ClusterStore, root: Path, monkeypatch):
     # The parent is not writable: mkdir fails, and the message must not blame the 0700 chmod.
-    def parent_not_writable(self, mode=0o777, parents=False, exist_ok=False):
+    def parent_not_writable(self, *args, **kwargs):
         raise PermissionError(13, "Permission denied", str(self))
 
     monkeypatch.setattr(Path, "mkdir", parent_not_writable)

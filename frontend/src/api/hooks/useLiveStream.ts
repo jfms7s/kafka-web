@@ -11,7 +11,7 @@ export type LiveStatus = 'idle' | 'connecting' | 'live' | 'closed' | 'error'
 /** The stream's query (backend `StreamRequest`); `timestamp` is epoch ms. */
 export type LiveParams = components['schemas']['StreamRequest']
 
-export interface LiveError {
+interface LiveError {
   code: string
   message: string
 }
@@ -29,7 +29,7 @@ const CLUSTER_CHANGED: LiveError = {
 }
 
 /** The stream endpoint on this page's own origin (`ws:` or `wss:` to match the page). */
-export function streamUrl(cluster: string, topic: string, params: LiveParams): string {
+function streamUrl(cluster: string, topic: string, params: LiveParams): string {
   const query = new URLSearchParams({ start: params.start })
   if (params.offset != null) query.set('offset', String(params.offset))
   if (params.timestamp != null) query.set('timestamp', String(params.timestamp))

@@ -799,9 +799,8 @@ def fast_retries(monkeypatch: pytest.MonkeyPatch) -> None:
         KafkaError.COORDINATOR_LOAD_IN_PROGRESS,
     ],
 )
-def test_describe_retries_while_the_group_coordinator_is_moving(
-    code: int, fast_retries: None
-) -> None:
+@pytest.mark.usefixtures("fast_retries")
+def test_describe_retries_while_the_group_coordinator_is_moving(code: int) -> None:
     admin = empty_group_admin()
     admin.describe_failures = [kafka_exc(code), kafka_exc(code)]
 
@@ -809,7 +808,8 @@ def test_describe_retries_while_the_group_coordinator_is_moving(
     assert admin.describe_calls == 3
 
 
-def test_committed_offsets_and_alter_retry_too(fast_retries: None) -> None:
+@pytest.mark.usefixtures("fast_retries")
+def test_committed_offsets_and_alter_retry_too() -> None:
     admin = empty_group_admin()
     admin.list_offset_failures = [kafka_exc(KafkaError.NOT_COORDINATOR)]
     admin.alter_failures = [kafka_exc(KafkaError.COORDINATOR_NOT_AVAILABLE)]
@@ -876,7 +876,8 @@ def test_coordinator_retries_share_one_timeout(clock: FakeClock, took: float) ->
     assert admin.result_timeouts == timeouts
 
 
-def test_other_failures_are_not_retried(fast_retries: None) -> None:
+@pytest.mark.usefixtures("fast_retries")
+def test_other_failures_are_not_retried() -> None:
     admin = empty_group_admin()
     admin.describe_failures = [kafka_exc(KafkaError.GROUP_AUTHORIZATION_FAILED)]
 

@@ -2,7 +2,7 @@ import { useId } from 'react'
 import type { ReactNode } from 'react'
 
 /** The props that tie a control to its label, hint and error; spread them onto the control. */
-export interface FieldControlProps {
+interface FieldControlProps {
   id: string
   'aria-invalid'?: true
   'aria-describedby'?: string

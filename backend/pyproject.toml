@@ -34,6 +34,13 @@ testpaths = ["tests"]
 addopts = "-m 'not integration'"
 markers = ["integration: needs a running Kafka container (podman)"]
 
+[tool.deptry]
+# Both are false positives of deptry's import scan, so they are declared rather than removed:
+# pyjks is imported as `jks` (kafka_web/config/truststore.py), and uvicorn is the ASGI server
+# start.sh runs (`uv run uvicorn kafka_web.main:app`), never imported by the package.
+package_module_name_map = { pyjks = "jks" }
+per_rule_ignores = { DEP002 = ["uvicorn"] }
+
 [tool.mutmut]
 # Mutates the backend package except the live stream. Run it through scripts/ci/mutation.sh, which
 # keeps the mutants away from the real config directory, the OS keyring and (locally) the network.

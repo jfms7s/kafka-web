@@ -2,10 +2,8 @@ import { useMutation } from '@tanstack/react-query'
 import { api, unwrap } from '../client'
 import type { components } from '../schema'
 
-export type PublishRequest = components['schemas']['PublishRequest']
-export type PublishedView = components['schemas']['PublishedView']
+type PublishRequest = components['schemas']['PublishRequest']
 export type BatchResult = components['schemas']['BatchResultView']
-export type RowResult = components['schemas']['RowResultView']
 
 /** The server refuses bulk files over this (backend `api/messages.py`). */
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -16,7 +14,7 @@ export const MAX_BULK_ROWS = 100_000
 /** `10485760` as `10 MB` (binary megabytes, as the server counts them). */
 export const formatMegabytes = (bytes: number) => `${bytes / (1024 * 1024)} MB`
 
-export interface BulkUpload {
+interface BulkUpload {
   file: File
   /** The topic name, typed by the user in the confirmation dialog. */
   confirm: string
