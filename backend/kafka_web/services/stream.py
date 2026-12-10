@@ -313,23 +313,32 @@ class StreamWorker(threading.Thread):
         held: Message | None = None  # a replay's polled message the full queue could not take
         while not self.stop_event.is_set():
             if held is not None:
-                # Not polling is the backpressure: librdkafka's bounded prefetch fills and it
-                # stops fetching by itself. Wait in short slices so a stop is still prompt.
-                if self.queue.try_put(held):
-                    held = None
-                else:
-                    self.stop_event.wait(HELD_WAIT_S)
+                held = self._offer_held(held)
                 continue
             msg = mapped_kafka_call(lambda: consumer.poll(self._poll_interval))
             if self._client_error is not None:  # reported to the error_cb during that poll
                 self._confirm_client_error(consumer)
-            if msg is None:
-                continue
-            err = msg.error()  # a per-partition consumer error (unknown topic, ACL, ...)
-            if err is not None:
-                if err.code() != KafkaError._PARTITION_EOF:
-                    raise map_kafka_exception(err)
-            elif not replay:
-                self.queue.put(msg)
-            elif not self.queue.try_put(msg):
-                held = msg
+            if msg is not None:
+                held = self._enqueue(msg, replay)
+
+    def _offer_held(self, held: Message) -> Message | None:
+        """Try the held message again; it is still held (after a short wait) if the queue is full.
+
+        Not polling is the backpressure: librdkafka's bounded prefetch fills and it stops
+        fetching by itself. The wait is in short slices so a stop is still prompt."""
+        if self.queue.try_put(held):
+            return None
+        self.stop_event.wait(HELD_WAIT_S)
+        return held
+
+    def _enqueue(self, msg: Message, replay: bool) -> Message | None:
+        """Queue a polled message; a replay's message the full queue could not take is returned."""
+        err = msg.error()  # a per-partition consumer error (unknown topic, ACL, ...)
+        if err is not None:
+            if err.code() != KafkaError._PARTITION_EOF:
+                raise map_kafka_exception(err)
+            return None
+        if not replay:
+            self.queue.put(msg)
+            return None
+        return None if self.queue.try_put(msg) else msg
