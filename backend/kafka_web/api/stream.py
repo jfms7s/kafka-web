@@ -218,13 +218,9 @@ async def _pump(
             batch = await asyncio.to_thread(encode_batch, queue)
             for text in batch.frames:
                 await ws.send_text(text)
-            if receiver.done():
-                return receiver.result()
-            if stop.is_set():  # set by the registry: the cluster was edited/deleted/disconnected
-                return _CLUSTER_CHANGED
-            if not alive and batch.count < BATCH_SIZE:
-                error = worker.error or BrokerError("The live stream ended unexpectedly")
-                return _error_end(error, _CLOSE_ERROR)
+            end = _pump_end(receiver, stop, worker, alive, batch)
+            if end is not None:
+                return end
             if batch.count < BATCH_SIZE:  # a full batch is flushed again right away
                 await asyncio.wait([receiver], timeout=FLUSH_INTERVAL_S)
     except WebSocketDisconnect:
@@ -234,6 +230,24 @@ async def _pump(
         receiver.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await receiver
+
+
+def _pump_end(
+    receiver: asyncio.Task[_End],
+    stop: threading.Event,
+    worker: _Worker,
+    alive: bool,
+    batch: Batch,
+) -> _End | None:
+    """How the stream ends after a flush, or None to keep pumping."""
+    if receiver.done():
+        return receiver.result()
+    if stop.is_set():  # set by the registry: the cluster was edited/deleted/disconnected
+        return _CLUSTER_CHANGED
+    if not alive and batch.count < BATCH_SIZE:
+        error = worker.error or BrokerError("The live stream ended unexpectedly")
+        return _error_end(error, _CLOSE_ERROR)
+    return None
 
 
 async def _receive(ws: WebSocket, stop: threading.Event) -> _End:
