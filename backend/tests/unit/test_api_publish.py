@@ -1,6 +1,5 @@
 import json
 from collections.abc import Callable, Iterator
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -10,12 +9,9 @@ from fastapi.testclient import TestClient
 
 from kafka_web.api import messages as messages_api
 from kafka_web.api.app import create_app
-from kafka_web.config.models import ClusterInput
-from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
 from kafka_web.kafka.registry import ConnectionRegistry
 from kafka_web.services.publish import MAX_BULK_ROWS
-from tests.conftest import MemoryKeyring
 from tests.fakes import DeliveringProducer, Fakes, partition, topic_meta
 
 JSON = {"content-type": "application/json"}
@@ -52,10 +48,8 @@ class Harness:
 
 
 @pytest.fixture
-def harness(tmp_path: Path, memory_keyring: MemoryKeyring) -> Iterator[Harness]:
-    store = ClusterStore(tmp_path / "cfg", SecretStore(memory_keyring))
-    store.create(ClusterInput(name="dev", env="dev", bootstrap_servers="b:9092"))
-    store.create(ClusterInput(name="prd", env="prd", bootstrap_servers="b:9092", read_only=True))
+def harness(dev_prd_store: ClusterStore) -> Iterator[Harness]:
+    store = dev_prd_store
     fakes = Fakes()
 
     def metadata(admin: Any) -> ClusterMetadata:
@@ -201,27 +195,6 @@ def test_publish_uses_a_flush_timeout_of_30_seconds(harness: Harness) -> None:
 
 
 # --- connection raced by edit/delete/disconnect ----------------------------------------------
-
-
-@pytest.fixture
-def racing(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> Callable[[int], list[Any]]:
-    """Make the first `closed_gets` calls of `registry.get` return an already-closed connection."""
-
-    def install(closed_gets: int) -> list[Any]:
-        real_get = harness.registry.get
-        calls: list[Any] = []
-
-        def get(name: str):
-            conn = real_get(name)
-            calls.append(conn)
-            if len(calls) <= closed_gets:
-                harness.registry.disconnect(name)  # what an edit/delete does: close and drop it
-            return conn
-
-        monkeypatch.setattr(harness.registry, "get", get)
-        return calls
-
-    return install
 
 
 def test_a_connection_closed_by_a_race_is_fetched_again_once(

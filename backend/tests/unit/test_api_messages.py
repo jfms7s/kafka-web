@@ -35,14 +35,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 
 @pytest.fixture
-def client(tmp_path: Path, memory_keyring: MemoryKeyring) -> Iterator[TestClient]:
-    store = ClusterStore(tmp_path / "cfg", SecretStore(memory_keyring))
-    store.create(
-        ClusterInput.model_validate({"name": "dev", "env": "dev", "bootstrap_servers": "b1:9092"})
-    )
-    fakes = Fakes()
-    registry = ConnectionRegistry(store, admin_factory=fakes.admin, producer_factory=fakes.producer)
-    with TestClient(create_app(store=store, registry=registry), base_url=LOCAL) as client:
+def client(dev_store: ClusterStore, registry: ConnectionRegistry) -> Iterator[TestClient]:
+    with TestClient(create_app(store=dev_store, registry=registry), base_url=LOCAL) as client:
         yield client
 
 

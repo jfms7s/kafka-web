@@ -3,7 +3,6 @@ import json
 import threading
 import time
 from collections.abc import Callable, Iterator
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -20,14 +19,11 @@ from kafka_web.api.schemas import (
     ErrorFrameView,
     MessagesFrameView,
 )
-from kafka_web.config.models import ClusterInput
-from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
 from kafka_web.errors import BrokerError, ValidationFailed
 from kafka_web.kafka.registry import ConnectionRegistry
 from kafka_web.services import stream as stream_service
 from kafka_web.services.stream import BoundedDropQueue
-from tests.conftest import MemoryKeyring
 from tests.fakes import ErrorEvent, FakeMessage, Fakes, LiveConsumers, LiveFakeConsumer
 
 LOCAL = "http://127.0.0.1:8000"
@@ -45,16 +41,18 @@ def consumers() -> LiveConsumers:
 
 
 @pytest.fixture
-def client(
-    tmp_path: Path, memory_keyring: MemoryKeyring, consumers: LiveConsumers
-) -> Iterator[TestClient]:
-    store = ClusterStore(tmp_path / "cfg", SecretStore(memory_keyring))
-    store.create(ClusterInput.model_validate(DEV))
+def fakes(consumers: LiveConsumers) -> Fakes:
     fakes = Fakes()
     fakes.marks = consumers.marks or fakes.marks
-    registry = ConnectionRegistry(store, admin_factory=fakes.admin, producer_factory=fakes.producer)
+    return fakes
+
+
+@pytest.fixture
+def client(
+    dev_store: ClusterStore, registry: ConnectionRegistry, consumers: LiveConsumers
+) -> Iterator[TestClient]:
     app = create_app(
-        store=store, registry=registry, consumer_factory=consumers, stream_poll_interval=POLL_S
+        store=dev_store, registry=registry, consumer_factory=consumers, stream_poll_interval=POLL_S
     )
     with TestClient(app, base_url=LOCAL) as client:
         yield client

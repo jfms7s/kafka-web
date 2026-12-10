@@ -775,14 +775,20 @@ def test_a_replay_delivers_every_message_in_order_and_never_exceeds_the_bound(
     assert worker.error is None
 
 
-def test_a_replay_with_a_full_queue_stops_polling_and_holds_one_message() -> None:
+def start_full_replay(queue: BoundedDropQueue):
+    """Start a replay of 100 messages into `queue`; returns (worker, stop, consumer)."""
     consumers = LiveConsumers(marks={0: (0, 100)}, times={0: 0})
-    queue = BoundedDropQueue(maxsize=10)
     worker, _, stop = start_worker(
         consumers, StreamRequest(start="timestamp", timestamp=0), queue=queue
     )
     consumer = started(consumers)
     consumer.feed(*[view(i) for i in range(100)])
+    return worker, stop, consumer
+
+
+def test_a_replay_with_a_full_queue_stops_polling_and_holds_one_message() -> None:
+    queue = BoundedDropQueue(maxsize=10)
+    worker, stop, consumer = start_full_replay(queue)
 
     assert wait_until(lambda: consumer.polled == 11)  # a full queue, and the one held
     time.sleep(0.2)
@@ -831,13 +837,8 @@ def test_a_latest_tail_keeps_polling_and_drops_the_oldest() -> None:
 
 
 def test_a_stop_while_a_message_is_held_ends_promptly_and_closes_the_consumer() -> None:
-    consumers = LiveConsumers(marks={0: (0, 100)}, times={0: 0})
     queue = BoundedDropQueue(maxsize=10)
-    worker, _, stop = start_worker(
-        consumers, StreamRequest(start="timestamp", timestamp=0), queue=queue
-    )
-    consumer = started(consumers)
-    consumer.feed(*[view(i) for i in range(100)])
+    worker, stop, consumer = start_full_replay(queue)
     assert wait_until(lambda: consumer.polled == 11)
 
     began = time.monotonic()
@@ -851,13 +852,8 @@ def test_a_stop_while_a_message_is_held_ends_promptly_and_closes_the_consumer() 
 
 
 def test_an_error_queued_while_a_message_is_held_ends_the_stream_once_polling_resumes() -> None:
-    consumers = LiveConsumers(marks={0: (0, 100)}, times={0: 0})
     queue = BoundedDropQueue(maxsize=10)
-    worker, _, _ = start_worker(
-        consumers, StreamRequest(start="timestamp", timestamp=0), queue=queue
-    )
-    consumer = started(consumers)
-    consumer.feed(*[view(i) for i in range(100)])
+    worker, _, consumer = start_full_replay(queue)
     assert wait_until(lambda: consumer.polled == 11)
 
     consumer.queue_error(KafkaError(KafkaError.SASL_AUTHENTICATION_FAILED))  # served by a poll
