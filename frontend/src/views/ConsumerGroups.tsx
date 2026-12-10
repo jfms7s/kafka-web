@@ -9,6 +9,7 @@ import { useTopics } from '../api/hooks/topics'
 import { useWriteGuard } from '../api/hooks/writeGuard'
 import { Field } from '../components/Field'
 import { GroupStateBadge } from '../components/GroupStateBadge'
+import { ListStatus } from '../components/ListStatus'
 import { useToast } from '../components/Toasts'
 import { WriteButton } from '../components/WriteGuarded'
 import { BUTTON, INPUT, TABLE, TH } from '../components/styles'
@@ -57,49 +58,67 @@ export function ConsumerGroups() {
           onChange={(e) => setFilter(e.target.value)}
           className="w-full max-w-sm rounded border border-slate-300 px-3 py-1.5 text-sm"
         />
-        {groups && visible && (
-          <p className="text-sm text-slate-500">
-            {needle ? `${visible.length} of ${groups.length} groups` : `${groups.length} groups`}
-          </p>
-        )}
+        <GroupCount groups={groups} visible={visible} filtered={needle !== ''} />
       </div>
 
-      {isPending && <p className="mt-6 text-slate-500">Loading groups…</p>}
-      {error && <p className="mt-6 text-red-700">Could not load groups: {error.message}</p>}
-      {visible?.length === 0 && needle && (
-        <p className="mt-6 text-slate-600">No groups match “{filter.trim()}”.</p>
-      )}
+      <ListStatus
+        noun="groups"
+        isPending={isPending}
+        error={error}
+        filter={filter}
+        noMatch={visible?.length === 0 && needle !== ''}
+      />
 
-      {visible && visible.length > 0 && (
-        <table className={`mt-4 ${TABLE}`}>
-          <thead className="bg-slate-100 text-left text-slate-600">
-            <tr>
-              <th className={TH}>Group id</th>
-              <th className={TH}>State</th>
-              <th className={TH}>Type</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map((group) => (
-              <tr key={group.group_id} className="border-t border-slate-100 hover:bg-slate-50">
-                <td className="px-3 py-2">
-                  <Link
-                    to={groupsPath(cluster, group.group_id)}
-                    className="font-mono text-slate-900 underline-offset-2 hover:underline"
-                  >
-                    {group.group_id}
-                  </Link>
-                </td>
-                <td className="px-3 py-2">
-                  <GroupStateBadge state={group.state} />
-                </td>
-                <td className="px-3 py-2">{group.type}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      {visible && visible.length > 0 && <GroupsTable cluster={cluster} groups={visible} />}
     </div>
+  )
+}
+
+function GroupCount({
+  groups,
+  visible,
+  filtered,
+}: {
+  groups?: GroupRow[]
+  visible?: GroupRow[]
+  filtered: boolean
+}) {
+  if (!groups || !visible) return null
+  const label = filtered ? `${visible.length} of ${groups.length} groups` : `${groups.length} groups`
+  return <p className="text-sm text-slate-500">{label}</p>
+}
+
+type GroupRow = NonNullable<ReturnType<typeof useGroups>['data']>[number]
+
+function GroupsTable({ cluster, groups }: { cluster: string; groups: GroupRow[] }) {
+  return (
+    <table className={`mt-4 ${TABLE}`}>
+      <thead className="bg-slate-100 text-left text-slate-600">
+        <tr>
+          <th className={TH}>Group id</th>
+          <th className={TH}>State</th>
+          <th className={TH}>Type</th>
+        </tr>
+      </thead>
+      <tbody>
+        {groups.map((group) => (
+          <tr key={group.group_id} className="border-t border-slate-100 hover:bg-slate-50">
+            <td className="px-3 py-2">
+              <Link
+                to={groupsPath(cluster, group.group_id)}
+                className="font-mono text-slate-900 underline-offset-2 hover:underline"
+              >
+                {group.group_id}
+              </Link>
+            </td>
+            <td className="px-3 py-2">
+              <GroupStateBadge state={group.state} />
+            </td>
+            <td className="px-3 py-2">{group.type}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   )
 }
 
