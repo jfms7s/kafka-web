@@ -135,6 +135,14 @@ def test_partition_eof_events_are_skipped() -> None:
     assert len(result) == 4
 
 
+def test_partition_eof_of_an_unplanned_partition_is_ignored() -> None:
+    h = Harness(marks={0: (0, 2)}, script=[eof(5, 0), *msgs(0, 0, 2)])
+
+    result = h.run(start="earliest", count=100)
+
+    assert [(m.partition, m.offset) for m in result] == [(0, 0), (0, 1)]
+
+
 def test_empty_plan_never_assigns_or_polls() -> None:
     h = Harness(marks={0: (0, 0), 1: (4, 4)})
 
