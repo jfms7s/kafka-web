@@ -15,7 +15,7 @@ export interface StartForm<Mode extends StartMode = StartMode> {
 }
 
 /** The start-position parameters of a request. */
-export interface StartParams<Mode extends StartMode = StartMode> {
+interface StartParams<Mode extends StartMode = StartMode> {
   start: Mode
   offset?: number
   timestamp?: number // epoch ms

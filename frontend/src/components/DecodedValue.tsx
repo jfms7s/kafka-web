@@ -1,7 +1,7 @@
 import type { Decoded } from '../api/hooks/messages'
 import { decodedText, truncate } from './decoded'
 
-export function Base64Badge() {
+function Base64Badge() {
   return (
     <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800">
       base64

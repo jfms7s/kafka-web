@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-export interface TabDef<Id extends string> {
+interface TabDef<Id extends string> {
   id: Id
   label: string
 }
