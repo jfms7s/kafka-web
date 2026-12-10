@@ -223,6 +223,37 @@ describe('ClusterForm create', () => {
     expect((await bodyOf(callsTo('POST', '/api/clusters')[0])).truststore_base64).toBe('QUJD')
   })
 
+  it('frees the pasted truststore again when the chosen file is cleared', async () => {
+    const user = renderForm()
+    await user.selectOptions(screen.getByLabelText('Security protocol'), 'SSL')
+    const input = screen.getByLabelText('Truststore file')
+    await user.upload(input, new File(['x'], 'truststore.jks'))
+    await waitFor(() => expect(screen.getByLabelText('Truststore (base64)')).toBeDisabled())
+    await user.upload(input, [])
+    await waitFor(() => expect(screen.getByLabelText('Truststore (base64)')).toBeEnabled())
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+  })
+
+  it('toasts a file that cannot be read and leaves the form usable', async () => {
+    class FailingReader {
+      result: string | null = null
+      error: DOMException | null = null
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      readAsDataURL() {
+        this.error = new DOMException('disk gone')
+        this.onerror?.()
+      }
+    }
+    vi.stubGlobal('FileReader', FailingReader)
+    const user = renderForm()
+    await user.selectOptions(screen.getByLabelText('Security protocol'), 'SSL')
+    await user.upload(screen.getByLabelText('Truststore file'), new File(['x'], 'truststore.jks'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong')
+    expect(screen.getByLabelText('Truststore (base64)')).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+  })
+
   it('lists the allowed extra keys as a hint under the field', () => {
     renderForm()
     expect(screen.getByLabelText(/Extra properties/)).toHaveAccessibleDescription(
@@ -361,6 +392,19 @@ describe('ClusterForm edit', () => {
       sasl_username: 'svc',
       read_only: false,
       extra: {},
+    })
+  })
+
+  it('shows the saved extra properties and sends them back on PUT', async () => {
+    mockFetch(() => Response.json({ ...SAVED, extra: { 'client.rack': 'r1', debug: 'all' } }))
+    const user = renderForm('/clusters/stg-eu/edit')
+    await screen.findByDisplayValue('b1:9094')
+    expect(screen.getByLabelText(/Extra properties/)).toHaveValue('client.rack=r1\ndebug=all')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callsTo('PUT', '/api/clusters/stg-eu')).toHaveLength(1))
+    expect((await bodyOf(callsTo('PUT', '/api/clusters/stg-eu')[0])).extra).toEqual({
+      'client.rack': 'r1',
+      debug: 'all',
     })
   })
 

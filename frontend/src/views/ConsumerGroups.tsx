@@ -9,6 +9,7 @@ import { useTopics } from '../api/hooks/topics'
 import { useWriteGuard } from '../api/hooks/writeGuard'
 import { Field } from '../components/Field'
 import { GroupStateBadge } from '../components/GroupStateBadge'
+import { ListFilter, ListStatus } from '../components/ListControls'
 import { useToast } from '../components/Toasts'
 import { WriteButton } from '../components/WriteGuarded'
 import { BUTTON, INPUT, TABLE, TH } from '../components/styles'
@@ -28,11 +29,7 @@ export function ConsumerGroups() {
       <div className="flex items-center justify-between gap-4">
         <h1 className="text-2xl font-semibold text-slate-900">Consumer Groups</h1>
         <div className="flex items-center gap-2">
-          {!creating && (
-            <WriteButton guard={guard} onClick={() => setCreating(true)} className={BUTTON}>
-              Create group
-            </WriteButton>
-          )}
+          <CreateGroupButton guard={guard} creating={creating} onCreate={() => setCreating(true)} />
           <button
             type="button"
             onClick={() => void refetch()}
@@ -48,58 +45,76 @@ export function ConsumerGroups() {
         <CreateGroupForm cluster={cluster} onDone={() => setCreating(false)} />
       )}
 
-      <div className="mt-4 flex items-center gap-4">
-        <input
-          type="search"
-          aria-label="Filter groups"
-          placeholder="Filter groups…"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          className="w-full max-w-sm rounded border border-slate-300 px-3 py-1.5 text-sm"
-        />
-        {groups && visible && (
-          <p className="text-sm text-slate-500">
-            {needle ? `${visible.length} of ${groups.length} groups` : `${groups.length} groups`}
-          </p>
-        )}
-      </div>
+      <ListFilter
+        noun="groups"
+        filter={filter}
+        onFilter={setFilter}
+        total={groups?.length}
+        visible={visible?.length}
+      />
 
-      {isPending && <p className="mt-6 text-slate-500">Loading groups…</p>}
-      {error && <p className="mt-6 text-red-700">Could not load groups: {error.message}</p>}
-      {visible?.length === 0 && needle && (
-        <p className="mt-6 text-slate-600">No groups match “{filter.trim()}”.</p>
-      )}
+      <ListStatus
+        noun="groups"
+        isPending={isPending}
+        error={error}
+        filter={filter}
+        noMatch={visible?.length === 0 && needle !== ''}
+      />
 
-      {visible && visible.length > 0 && (
-        <table className={`mt-4 ${TABLE}`}>
-          <thead className="bg-slate-100 text-left text-slate-600">
-            <tr>
-              <th className={TH}>Group id</th>
-              <th className={TH}>State</th>
-              <th className={TH}>Type</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map((group) => (
-              <tr key={group.group_id} className="border-t border-slate-100 hover:bg-slate-50">
-                <td className="px-3 py-2">
-                  <Link
-                    to={groupsPath(cluster, group.group_id)}
-                    className="font-mono text-slate-900 underline-offset-2 hover:underline"
-                  >
-                    {group.group_id}
-                  </Link>
-                </td>
-                <td className="px-3 py-2">
-                  <GroupStateBadge state={group.state} />
-                </td>
-                <td className="px-3 py-2">{group.type}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      {visible && visible.length > 0 && <GroupsTable cluster={cluster} groups={visible} />}
     </div>
+  )
+}
+
+/** The Create group button, hidden while the create form is open. */
+function CreateGroupButton({
+  guard,
+  creating,
+  onCreate,
+}: {
+  guard: ReturnType<typeof useWriteGuard>
+  creating: boolean
+  onCreate: () => void
+}) {
+  if (creating) return null
+  return (
+    <WriteButton guard={guard} onClick={onCreate} className={BUTTON}>
+      Create group
+    </WriteButton>
+  )
+}
+
+type GroupRow = NonNullable<ReturnType<typeof useGroups>['data']>[number]
+
+function GroupsTable({ cluster, groups }: { cluster: string; groups: GroupRow[] }) {
+  return (
+    <table className={`mt-4 ${TABLE}`}>
+      <thead className="bg-slate-100 text-left text-slate-600">
+        <tr>
+          <th className={TH}>Group id</th>
+          <th className={TH}>State</th>
+          <th className={TH}>Type</th>
+        </tr>
+      </thead>
+      <tbody>
+        {groups.map((group) => (
+          <tr key={group.group_id} className="border-t border-slate-100 hover:bg-slate-50">
+            <td className="px-3 py-2">
+              <Link
+                to={groupsPath(cluster, group.group_id)}
+                className="font-mono text-slate-900 underline-offset-2 hover:underline"
+              >
+                {group.group_id}
+              </Link>
+            </td>
+            <td className="px-3 py-2">
+              <GroupStateBadge state={group.state} />
+            </td>
+            <td className="px-3 py-2">{group.type}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   )
 }
 

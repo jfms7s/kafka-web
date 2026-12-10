@@ -15,14 +15,17 @@ import { Field } from '../components/Field'
 import { useToast } from '../components/Toasts'
 import { FORM_INPUT } from '../components/styles'
 import { isProductionEnv, needsWritableConfirmation } from '../lib/writeProtection'
-
-type Protocol = ClusterInput['security_protocol'] & string
-type Mechanism = ClusterInput['sasl_mechanism'] & string
+import {
+  buildClusterInput,
+  hasSavedTruststore,
+  initialState,
+  usesSasl,
+  usesTls,
+} from './clusterFormState'
+import type { FormState, Mechanism, Protocol } from './clusterFormState'
 
 const PROTOCOLS: Protocol[] = ['PLAINTEXT', 'SSL', 'SASL_PLAINTEXT', 'SASL_SSL']
 const MECHANISMS: Mechanism[] = ['PLAIN', 'SCRAM-SHA-256', 'SCRAM-SHA-512']
-const TRUSTSTORE_REQUIRED = 'Truststore is required for TLS'
-const NO_PASSWORD = 'Password is required (none is saved)'
 /** Mirrors ALLOWED_EXTRA_KEYS in backend/kafka_web/config/models.py; the server rejects any other key. */
 const EXTRA_HINT =
   'Allowed keys: client.rack, debug, isolation.level, socket.timeout.ms, socket.keepalive.enable, ' +
@@ -40,44 +43,9 @@ const BASE_FIELDS = ['name', 'env', 'region', 'bootstrap_servers', 'security_pro
 const SASL_FIELDS = ['sasl_mechanism', 'sasl_username', 'sasl_password']
 const TLS_FIELDS = ['truststore', 'truststore_password']
 
-const usesTls = (p: Protocol) => p === 'SSL' || p === 'SASL_SSL'
-const usesSasl = (p: Protocol) => p === 'SASL_PLAINTEXT' || p === 'SASL_SSL'
-
-interface FormState {
-  name: string
-  env: string
-  region: string
-  bootstrapServers: string
-  protocol: Protocol
-  mechanism: Mechanism
-  username: string
-  password: string
-  pastedTruststore: string
-  truststorePassword: string
-  readOnly: boolean
-  extra: string
-}
+type SetField = <K extends keyof FormState>(key: K, value: FormState[K]) => void
 
 type TestResult = { ok: true } | { ok: false; message: string }
-
-const formatExtra = (extra: Record<string, string>) =>
-  Object.entries(extra)
-    .map(([key, value]) => `${key}=${value}`)
-    .join('\n')
-
-/** Parse `key=value` lines; returns the failing line number instead on malformed input. */
-function parseExtra(text: string): { value: Record<string, string> } | { badLine: number } {
-  const value: Record<string, string> = {}
-  const lines = text.split('\n')
-  for (const [index, line] of lines.entries()) {
-    if (!line.trim()) continue
-    const eq = line.indexOf('=')
-    const key = eq > 0 ? line.slice(0, eq).trim() : ''
-    if (!key) return { badLine: index + 1 }
-    value[key] = line.slice(eq + 1).trim()
-  }
-  return { value }
-}
 
 function readAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -121,21 +89,133 @@ function EditLoader({ name }: { name: string }) {
   return <p className="text-slate-500">Loading cluster…</p>
 }
 
-function initialState(saved?: ClusterView): FormState {
-  return {
-    name: saved?.name ?? '',
-    env: saved?.env ?? '',
-    region: saved?.region ?? '',
-    bootstrapServers: saved?.bootstrap_servers ?? '',
-    protocol: saved?.security_protocol ?? 'PLAINTEXT',
-    mechanism: saved?.sasl_mechanism ?? 'PLAIN',
-    username: saved?.sasl_username ?? '',
-    password: '',
-    pastedTruststore: '',
-    truststorePassword: '',
-    readOnly: saved?.read_only ?? false,
-    extra: formatExtra(saved?.extra ?? {}),
-  }
+interface FieldsetProps {
+  form: FormState
+  errors: FieldErrors
+  set: SetField
+}
+
+function SaslFieldset({
+  form,
+  errors,
+  set,
+  hasSavedPassword,
+}: FieldsetProps & { hasSavedPassword: boolean }) {
+  return (
+    <fieldset className="space-y-5 rounded border border-slate-200 p-4">
+      <legend className="px-1 text-sm font-medium text-slate-600">SASL</legend>
+      <Field look="form" label="SASL mechanism" id="f-sasl_mechanism" error={errors.sasl_mechanism}>
+        {(props) => (
+          <select
+            {...props}
+            value={form.mechanism}
+            onChange={(e) => set('mechanism', e.target.value as Mechanism)}
+            className={FORM_INPUT}
+          >
+            {MECHANISMS.map((m) => (
+              <option key={m}>{m}</option>
+            ))}
+          </select>
+        )}
+      </Field>
+      <Field look="form" label="SASL username" id="f-sasl_username" error={errors.sasl_username}>
+        {(props) => (
+          <input
+            {...props}
+            required
+            autoComplete="off"
+            value={form.username}
+            onChange={(e) => set('username', e.target.value)}
+            className={FORM_INPUT}
+          />
+        )}
+      </Field>
+      <Field look="form" label="SASL password" id="f-sasl_password" error={errors.sasl_password}>
+        {(props) => (
+          <input
+            {...props}
+            type="password"
+            required={!hasSavedPassword}
+            autoComplete="new-password"
+            placeholder={hasSavedPassword ? KEEP_HINT : ''}
+            value={form.password}
+            onChange={(e) => set('password', e.target.value)}
+            className={FORM_INPUT}
+          />
+        )}
+      </Field>
+    </fieldset>
+  )
+}
+
+function TruststoreFieldset({
+  form,
+  errors,
+  set,
+  saved,
+  fileChosen,
+  onFile,
+}: FieldsetProps & {
+  saved?: ClusterView
+  fileChosen: boolean
+  onFile: (chosen: File | undefined) => void
+}) {
+  const editing = saved !== undefined
+  return (
+    <fieldset className="space-y-5 rounded border border-slate-200 p-4">
+      <legend className="px-1 text-sm font-medium text-slate-600">Truststore</legend>
+      {hasSavedTruststore(saved) && (
+        <div className="text-sm text-slate-700">
+          <p className="font-medium">Saved truststore</p>
+          <ul className="mt-1 list-disc pl-5">
+            {saved?.truststore?.map((cert) => (
+              <li key={`${cert.subject}${cert.not_after}`}>
+                {cert.subject} — expires {cert.not_after.slice(0, 10)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <Field look="form" label="Truststore file" id="f-truststore_file">
+        {(props) => (
+          <input
+            {...props}
+            type="file"
+            onChange={(e) => onFile(e.target.files?.[0])}
+            className="block w-full text-sm"
+          />
+        )}
+      </Field>
+      <Field look="form" label="Truststore (base64)" id="f-truststore" error={errors.truststore}>
+        {(props) => (
+          <textarea
+            {...props}
+            rows={3}
+            disabled={fileChosen}
+            placeholder={
+              editing ? 'Leave blank to keep the saved truststore' : 'or paste the base64 content'
+            }
+            value={form.pastedTruststore}
+            onChange={(e) => set('pastedTruststore', e.target.value)}
+            className={`${FORM_INPUT} font-mono text-xs`}
+          />
+        )}
+      </Field>
+      <Field look="form" label="Truststore password" id="f-truststore_password" error={errors.truststore_password}>
+        {(props) => (
+          <input
+            {...props}
+            type="password"
+            autoComplete="new-password"
+            placeholder={editing ? 'Only needed with a new truststore; leave blank to keep' : 'if the store has one'}
+            value={form.truststorePassword}
+            onChange={(e) => set('truststorePassword', e.target.value)}
+            className={FORM_INPUT}
+          />
+        )}
+      </Field>
+    </fieldset>
+  )
 }
 
 function FormBody({ saved }: { saved?: ClusterView }) {
@@ -163,7 +243,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
     setTestResult(null)
   }
 
-  const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
+  const set: SetField = (key, value) => {
     edited()
     setForm((current) => ({ ...current, [key]: value }))
   }
@@ -177,7 +257,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
     shownFieldsNow.current = shownFields
   })
   const hasSavedPassword = saved?.has_sasl_password === true
-  const hasSavedTruststore = editing && (saved.truststore?.length ?? 0) > 0
+  const savedTruststore = hasSavedTruststore(saved)
 
   function changeEnv(env: string) {
     edited()
@@ -212,36 +292,14 @@ function FormBody({ saved }: { saved?: ClusterView }) {
 
   /** Validate and build the request body; null (with `errors` set) when invalid. */
   function build(): ClusterInput | null {
-    const problems: FieldErrors = {}
-    const truststore = file?.base64 ?? form.pastedTruststore.trim()
-    if (tls && !truststore && !hasSavedTruststore) problems.truststore = TRUSTSTORE_REQUIRED
-    if (sasl && !form.password && !hasSavedPassword) problems.sasl_password = NO_PASSWORD
-    const extra = parseExtra(form.extra)
-    if ('badLine' in extra) problems.extra = `Line ${extra.badLine} must look like key=value`
-    setErrors(problems)
-    if (Object.keys(problems).length > 0 || !('value' in extra)) return null
-
-    const input: ClusterInput = {
-      name: form.name,
-      env: form.env.trim(),
-      region: form.region.trim() || null,
-      bootstrap_servers: form.bootstrapServers.trim(),
-      security_protocol: form.protocol,
-      read_only: form.readOnly,
-      extra: extra.value,
-    }
-    if (sasl) {
-      input.sasl_mechanism = form.mechanism
-      input.sasl_username = form.username
-      if (form.password) input.sasl_password = form.password
-    }
-    if (tls) {
-      if (truststore) input.truststore_base64 = truststore
-      if (form.truststorePassword) input.truststore_password = form.truststorePassword
-    }
-    return input
+    const result = buildClusterInput(form, {
+      fileBase64: file?.base64,
+      hasSavedPassword,
+      hasSavedTruststore: savedTruststore,
+    })
+    setErrors(result.ok ? {} : result.problems)
+    return result.ok ? result.input : null
   }
-
 
   async function save(input: ClusterInput, confirmName?: string) {
     try {
@@ -366,105 +424,23 @@ function FormBody({ saved }: { saved?: ClusterView }) {
         </Field>
 
         {sasl && (
-          <fieldset className="space-y-5 rounded border border-slate-200 p-4">
-            <legend className="px-1 text-sm font-medium text-slate-600">SASL</legend>
-            <Field look="form" label="SASL mechanism" id="f-sasl_mechanism" error={errors.sasl_mechanism}>
-              {(props) => (
-                <select
-                  {...props}
-                  value={form.mechanism}
-                  onChange={(e) => set('mechanism', e.target.value as Mechanism)}
-                  className={FORM_INPUT}
-                >
-                  {MECHANISMS.map((m) => (
-                    <option key={m}>{m}</option>
-                  ))}
-                </select>
-              )}
-            </Field>
-            <Field look="form" label="SASL username" id="f-sasl_username" error={errors.sasl_username}>
-              {(props) => (
-                <input
-                  {...props}
-                  required
-                  autoComplete="off"
-                  value={form.username}
-                  onChange={(e) => set('username', e.target.value)}
-                  className={FORM_INPUT}
-                />
-              )}
-            </Field>
-            <Field look="form" label="SASL password" id="f-sasl_password" error={errors.sasl_password}>
-              {(props) => (
-                <input
-                  {...props}
-                  type="password"
-                  required={!hasSavedPassword}
-                  autoComplete="new-password"
-                  placeholder={hasSavedPassword ? KEEP_HINT : ''}
-                  value={form.password}
-                  onChange={(e) => set('password', e.target.value)}
-                  className={FORM_INPUT}
-                />
-              )}
-            </Field>
-          </fieldset>
+          <SaslFieldset
+            form={form}
+            errors={errors}
+            set={set}
+            hasSavedPassword={hasSavedPassword}
+          />
         )}
 
         {tls && (
-          <fieldset className="space-y-5 rounded border border-slate-200 p-4">
-            <legend className="px-1 text-sm font-medium text-slate-600">Truststore</legend>
-            {hasSavedTruststore && (
-              <div className="text-sm text-slate-700">
-                <p className="font-medium">Saved truststore</p>
-                <ul className="mt-1 list-disc pl-5">
-                  {saved.truststore?.map((cert) => (
-                    <li key={`${cert.subject}${cert.not_after}`}>
-                      {cert.subject} — expires {cert.not_after.slice(0, 10)}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            <Field look="form" label="Truststore file" id="f-truststore_file">
-              {(props) => (
-                <input
-                  {...props}
-                  type="file"
-                  onChange={(e) => void chooseFile(e.target.files?.[0])}
-                  className="block w-full text-sm"
-                />
-              )}
-            </Field>
-            <Field look="form" label="Truststore (base64)" id="f-truststore" error={errors.truststore}>
-              {(props) => (
-                <textarea
-                  {...props}
-                  rows={3}
-                  disabled={file !== null}
-                  placeholder={
-                    editing ? 'Leave blank to keep the saved truststore' : 'or paste the base64 content'
-                  }
-                  value={form.pastedTruststore}
-                  onChange={(e) => set('pastedTruststore', e.target.value)}
-                  className={`${FORM_INPUT} font-mono text-xs`}
-                />
-              )}
-            </Field>
-            <Field look="form" label="Truststore password" id="f-truststore_password" error={errors.truststore_password}>
-              {(props) => (
-                <input
-                  {...props}
-                  type="password"
-                  autoComplete="new-password"
-                  placeholder={editing ? 'Only needed with a new truststore; leave blank to keep' : 'if the store has one'}
-                  value={form.truststorePassword}
-                  onChange={(e) => set('truststorePassword', e.target.value)}
-                  className={FORM_INPUT}
-                />
-              )}
-            </Field>
-          </fieldset>
+          <TruststoreFieldset
+            form={form}
+            errors={errors}
+            set={set}
+            saved={saved}
+            fileChosen={file !== null}
+            onFile={(chosen) => void chooseFile(chosen)}
+          />
         )}
 
         <Field look="form" label="Extra properties (one key=value per line)" id="f-extra" hint={EXTRA_HINT} error={errors.extra}>
