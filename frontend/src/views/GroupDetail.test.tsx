@@ -59,23 +59,49 @@ async function echoPreview(request: Request): Promise<Response> {
   } satisfies Schema<'ResetPreviewView'>)
 }
 
-function setup({ readOnly = false, state = 'empty', reset, preview, remove }: Options = {}) {
+type Route = {
+  matches: (path: string, method: string) => boolean
+  respond: (request: Request) => Response | Promise<Response>
+}
+
+/** The mock API, first match wins; anything unmatched is a 500 so a stray request fails a test. */
+function routesFor({ readOnly = false, state = 'empty', reset, preview, remove }: Options): Route[] {
+  return [
+    {
+      matches: (path) => path === '/api/clusters/dev',
+      respond: () => Response.json(clusterView({ read_only: readOnly })),
+    },
+    {
+      matches: (path, method) => path === '/api/clusters/dev/groups/billing' && method === 'GET',
+      respond: () => Response.json(detail(state)),
+    },
+    {
+      matches: (path) => path === '/api/clusters/dev/groups/ghost',
+      respond: () =>
+        Response.json({ code: 'group_not_found', message: 'No such group' }, { status: 404 }),
+    },
+    {
+      matches: (path) => path.endsWith('/reset/preview'),
+      respond: (request) => (preview ?? echoPreview)(request),
+    },
+    {
+      matches: (path) => path.endsWith('/reset'),
+      respond: async (request) =>
+        (await reset?.(request)) ?? Response.json({ offsets: [] } satisfies Schema<'OffsetListView'>),
+    },
+    {
+      matches: (_path, method) => method === 'DELETE',
+      respond: async (request) => (await remove?.(request)) ?? new Response(null, { status: 204 }),
+    },
+  ]
+}
+
+function setup(options: Options = {}) {
+  const routes = routesFor(options)
   fetchMock = vi.fn(async (request: Request) => {
-    const url = new URL(request.url)
-    const path = url.pathname
-    if (path === '/api/clusters/dev') return Response.json(clusterView({ read_only: readOnly }))
-    if (path === '/api/clusters/dev/groups/billing' && request.method === 'GET') {
-      return Response.json(detail(state))
-    }
-    if (path === '/api/clusters/dev/groups/ghost') {
-      return Response.json({ code: 'group_not_found', message: 'No such group' }, { status: 404 })
-    }
-    if (path.endsWith('/reset/preview')) return (preview ?? echoPreview)(request)
-    if (path.endsWith('/reset')) {
-      return (await reset?.(request)) ?? Response.json({ offsets: [] } satisfies Schema<'OffsetListView'>)
-    }
-    if (request.method === 'DELETE') return (await remove?.(request)) ?? new Response(null, { status: 204 })
-    return new Response('unexpected', { status: 500 })
+    const { pathname } = new URL(request.url)
+    const route = routes.find((r) => r.matches(pathname, request.method))
+    return route ? route.respond(request) : new Response('unexpected', { status: 500 })
   })
   vi.stubGlobal('fetch', fetchMock)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
