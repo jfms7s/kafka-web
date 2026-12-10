@@ -1,4 +1,3 @@
-import base64
 import contextlib
 import datetime as dt
 import gc
@@ -11,8 +10,6 @@ from typing import Any
 import pytest
 from confluent_kafka import KafkaError, KafkaException
 
-from kafka_web.config.models import ClusterInput
-from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
 from kafka_web.errors import (
     BrokerError,
@@ -23,10 +20,9 @@ from kafka_web.errors import (
 )
 from kafka_web.kafka import registry as registry_module
 from kafka_web.kafka.registry import ClusterConnection, ConnectionRegistry, check_connectivity
-from tests.conftest import CertBundle, MemoryKeyring, make_jks
+from tests.cluster_inputs import SASL_SECRET, plaintext, sasl_ssl
+from tests.conftest import CertBundle, MemoryKeyring
 from tests.fakes import FakeAdmin, Fakes
-
-SASL_SECRET = "sasl-s3cret-value"
 
 
 def raise_kafka(code: int, reason: str = "boom"):
@@ -34,41 +30,6 @@ def raise_kafka(code: int, reason: str = "boom"):
         raise KafkaException(KafkaError(code, reason))
 
     return _raise
-
-
-@pytest.fixture
-def store(tmp_path: Path, memory_keyring: MemoryKeyring) -> ClusterStore:
-    return ClusterStore(tmp_path / "cfg", SecretStore(memory_keyring))
-
-
-@pytest.fixture
-def fakes() -> Fakes:
-    return Fakes()
-
-
-@pytest.fixture
-def registry(store: ClusterStore, fakes: Fakes) -> ConnectionRegistry:
-    return ConnectionRegistry(store, admin_factory=fakes.admin, producer_factory=fakes.producer)
-
-
-def plaintext(name: str = "dev", **kw) -> ClusterInput:
-    return ClusterInput(**{"name": name, "env": "dev", "bootstrap_servers": "b1:9092", **kw})
-
-
-def sasl_ssl(certs: CertBundle, name: str = "stg", **kw) -> ClusterInput:
-    fields = {
-        "name": name,
-        "env": "stg",
-        "bootstrap_servers": "b1:9094",
-        "security_protocol": "SASL_SSL",
-        "sasl_mechanism": "PLAIN",
-        "sasl_username": "app",
-        "sasl_password": SASL_SECRET,
-        "truststore_base64": base64.b64encode(make_jks([certs.ca_cert], "changeit")).decode(),
-        "truststore_password": "changeit",
-        **kw,
-    }
-    return ClusterInput(**fields)
 
 
 # --- check_connectivity ------------------------------------------------------------------------

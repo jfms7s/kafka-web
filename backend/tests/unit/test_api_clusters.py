@@ -10,7 +10,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from kafka_web.api.app import create_app
-from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
 from kafka_web.kafka.registry import ConnectionRegistry
 from tests.conftest import CertBundle, MemoryKeyring, make_jks
@@ -19,21 +18,6 @@ from tests.fakes import Fakes
 SASL_SECRET = "sasl-s3cret-value"
 TRUSTSTORE_PASSWORD = "truststore-pw-value"
 LOCAL = "http://127.0.0.1:8000"
-
-
-@pytest.fixture
-def store(tmp_path: Path, memory_keyring: MemoryKeyring) -> ClusterStore:
-    return ClusterStore(tmp_path / "cfg", SecretStore(memory_keyring))
-
-
-@pytest.fixture
-def fakes() -> Fakes:
-    return Fakes()
-
-
-@pytest.fixture
-def registry(store: ClusterStore, fakes: Fakes) -> ConnectionRegistry:
-    return ConnectionRegistry(store, admin_factory=fakes.admin, producer_factory=fakes.producer)
 
 
 @pytest.fixture

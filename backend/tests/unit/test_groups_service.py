@@ -235,12 +235,18 @@ def test_resolve_targets_earliest_and_latest_cover_all_partitions() -> None:
     assert {tp.topic for tp in earliest} == {"orders"}
 
 
-def test_resolve_targets_timestamp_minus_one_falls_back_to_latest() -> None:
-    admin = FakeGroupAdmin(
+def two_partition_admin(by_time: dict[tuple[str, int], int]) -> FakeGroupAdmin:
+    return FakeGroupAdmin(
         topics={"orders": 2},
-        by_time={("orders", 0): 3},  # partition 1 has nothing at/after the timestamp → -1
+        by_time=by_time,
         latest={("orders", 0): 10, ("orders", 1): 8},
     )
+
+
+def test_resolve_targets_timestamp_minus_one_falls_back_to_latest() -> None:
+    admin = two_partition_admin(
+        {("orders", 0): 3}
+    )  # partition 1 has nothing at/after the timestamp → -1
 
     targets = resolve_targets(admin, "orders", "timestamp", 1_700_000_000_000)
 
@@ -248,11 +254,9 @@ def test_resolve_targets_timestamp_minus_one_falls_back_to_latest() -> None:
 
 
 def test_resolve_targets_asks_the_broker_for_the_requested_timestamp() -> None:
-    admin = FakeGroupAdmin(
-        topics={"orders": 2},
-        by_time={("orders", 0): 3},  # partition 1 falls back to latest, asked without a timestamp
-        latest={("orders", 0): 10, ("orders", 1): 8},
-    )
+    admin = two_partition_admin(
+        {("orders", 0): 3}
+    )  # partition 1 falls back to latest, asked without a timestamp
 
     resolve_targets(admin, "orders", "timestamp", 1_700_000_000_000)
 
@@ -265,11 +269,7 @@ def test_resolve_targets_asks_the_broker_for_the_requested_timestamp() -> None:
 
 def test_resolve_targets_timestamp_before_the_first_message_resolves_to_offset_zero() -> None:
     # Offset 0 is a real answer (the timestamp is before the first message), not "past the end".
-    admin = FakeGroupAdmin(
-        topics={"orders": 2},
-        by_time={("orders", 0): 0, ("orders", 1): 4},
-        latest={("orders", 0): 10, ("orders", 1): 8},
-    )
+    admin = two_partition_admin({("orders", 0): 0, ("orders", 1): 4})
 
     targets = resolve_targets(admin, "orders", "timestamp", 1_700_000_000_000)
 

@@ -1,5 +1,4 @@
 from collections.abc import Callable, Iterator
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -7,11 +6,8 @@ from confluent_kafka import KafkaError
 from fastapi.testclient import TestClient
 
 from kafka_web.api.app import create_app
-from kafka_web.config.models import ClusterInput
-from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
 from kafka_web.kafka.registry import ConnectionRegistry
-from tests.conftest import MemoryKeyring
 from tests.fakes import (
     FakeGroupAdmin,
     Fakes,
@@ -33,10 +29,8 @@ class Harness:
 
 
 @pytest.fixture
-def harness(tmp_path: Path, memory_keyring: MemoryKeyring) -> Iterator[Harness]:
-    store = ClusterStore(tmp_path / "cfg", SecretStore(memory_keyring))
-    store.create(ClusterInput(name="dev", env="dev", bootstrap_servers="b:9092"))
-    store.create(ClusterInput(name="prd", env="prd", bootstrap_servers="b:9092", read_only=True))
+def harness(dev_prd_store: ClusterStore) -> Iterator[Harness]:
+    store = dev_prd_store
     admin = FakeGroupAdmin(
         listings=[
             group_listing("billing", "STABLE", "CONSUMER"),
@@ -507,25 +501,6 @@ def test_timeouts_are_504(harness: Harness) -> None:
 
     assert response.status_code == 504
     assert response.json()["code"] == "kafka_timeout"
-
-
-@pytest.fixture
-def racing(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> Callable[[int], list[Any]]:
-    def install(closed_gets: int) -> list[Any]:
-        real_get = harness.registry.get
-        calls: list[Any] = []
-
-        def get(name: str):
-            conn = real_get(name)
-            calls.append(conn)
-            if len(calls) <= closed_gets:
-                harness.registry.disconnect(name)
-            return conn
-
-        monkeypatch.setattr(harness.registry, "get", get)
-        return calls
-
-    return install
 
 
 def test_a_connection_closed_by_a_race_is_fetched_again_once(

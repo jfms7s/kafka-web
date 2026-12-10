@@ -1,5 +1,4 @@
 from collections.abc import Callable, Iterator
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -8,18 +7,11 @@ from fastapi.testclient import TestClient
 
 from kafka_web.api.app import create_app
 from kafka_web.config.models import ClusterInput
-from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
 from kafka_web.kafka.registry import ConnectionRegistry
-from tests.conftest import MemoryKeyring
 from tests.fakes import Fakes, FakeTopicAdmin, config_entry, partition, topic_meta
 
 LOCAL = "http://127.0.0.1:8000"
-
-
-@pytest.fixture
-def store(tmp_path: Path, memory_keyring: MemoryKeyring) -> ClusterStore:
-    return ClusterStore(tmp_path / "cfg", SecretStore(memory_keyring))
 
 
 @pytest.fixture
