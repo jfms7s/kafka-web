@@ -13,10 +13,8 @@ CONSUMER_CALL_S = 10.0  # one consumer metadata, watermark or offsets-for-times 
 CONSUMER_SETUP_BUDGET_S = 10.0
 METADATA_S = 10.0  # publish's topic-existence lookup
 PRODUCER_CLOSE_FLUSH_S = 5  # flush when a cluster connection is closed
-PUBLISH_FLUSH_S = 30.0  # spec §5: flush(timeout=30) after producing a request's messages
+PUBLISH_FLUSH_S = 30.0  # flush(timeout=30) after producing a request's messages
 
 # librdkafka settings, derived so they cannot drift from the values above.
-# A TCP/TLS connect never waits longer than an admin call.
 SOCKET_CONNECTION_SETUP_TIMEOUT_MS = str(int(ADMIN_CALL_S * 1000))
-# A message still undelivered after the publish flush has failed anyway.
 MESSAGE_TIMEOUT_MS = str(int(PUBLISH_FLUSH_S * 1000))

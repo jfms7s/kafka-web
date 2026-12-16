@@ -1,4 +1,4 @@
-"""Topic listing and topic configuration (spec §2), over a confluent-kafka admin client."""
+"""Topic listing and topic configuration, over a confluent-kafka admin client."""
 
 from dataclasses import dataclass
 from typing import Any

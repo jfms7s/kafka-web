@@ -1,4 +1,4 @@
-"""Topic endpoints (spec §2)."""
+"""Topic endpoints."""
 
 from fastapi import APIRouter
 

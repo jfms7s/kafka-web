@@ -1,4 +1,4 @@
-"""Consumer group endpoints (spec §6)."""
+"""Consumer group endpoints."""
 
 from dataclasses import asdict
 from typing import Annotated

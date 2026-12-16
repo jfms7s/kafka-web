@@ -53,7 +53,7 @@ function readAsBase64(file: File): Promise<string> {
     reader.onerror = () => reject(reader.error ?? new Error('Could not read the file'))
     reader.onload = () => {
       const url = String(reader.result)
-      resolve(url.slice(url.indexOf(',') + 1)) // strip the "data:<type>;base64," prefix
+      resolve(url.slice(url.indexOf(',') + 1))
     }
     reader.readAsDataURL(file)
   })
@@ -316,9 +316,7 @@ function FormBody({ saved }: { saved?: ClusterView }) {
     event.preventDefault()
     const input = build()
     if (!input) return
-    // A cluster can only be, or stay, writable on production without the typed name if it already
-    // was writable on production; otherwise the server refuses the save without `confirm_name`, so
-    // it waits for the name. The rule (a) / (b) is spelled out on `needsWritableConfirmation`.
+    // The server refuses these saves without `confirm_name`, so wait for the typed name.
     if (editing && needsWritableConfirmation(saved, { env: input.env, read_only: input.read_only ?? false })) {
       setAwaitingName(input)
       return

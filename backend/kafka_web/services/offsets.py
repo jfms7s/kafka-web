@@ -1,4 +1,4 @@
-"""Pure start-offset planning for snapshot consumption (spec §3)."""
+"""Pure start-offset planning for snapshot consumption."""
 
 import math
 from typing import Literal

@@ -1,4 +1,4 @@
-"""Consumer group listing, lag, offset resets, creation and deletion (spec §6), over an admin.
+"""Consumer group listing, lag, offset resets, creation and deletion, over an admin.
 
 Every admin future is resolved with an explicit timeout through the shared error mapping. Writes
 (reset, create, delete) check the group's state first for a precise 409, but the broker has the
@@ -185,9 +185,6 @@ def list_groups(
     return sorted(groups, key=lambda g: g.group_id)
 
 
-# --- offsets -----------------------------------------------------------------------------------
-
-
 def _committed_offsets(
     admin: AdminClient, group_id: str, timeout: float
 ) -> dict[tuple[str, int], int]:
@@ -242,9 +239,6 @@ def describe_group(admin: AdminClient, group_id: str, timeout: float = ADMIN_CAL
         members=members,
         offsets=_offset_views(admin, committed, timeout),
     )
-
-
-# --- writes ------------------------------------------------------------------------------------
 
 
 def _resolved(

@@ -17,10 +17,8 @@ from kafka_web.kafka.errors import map_kafka_exception, mapped_kafka_call
 from kafka_web.kafka.list_offsets import request_offsets, resolve_offsets
 from kafka_web.kafka.timeouts import CONSUMER_CALL_S, CONSUMER_SETUP_BUDGET_S
 
-# Setup calls share SETUP_BUDGET_S; the collection window (`params.timeout`) starts afterwards, so
-# worst case is about SETUP_BUDGET_S + timeout.
-# Module-level copies that tests monkeypatch: patching `timeouts.CONSUMER_CALL_S` would not
-# reach code that reads these.
+# Setup calls share SETUP_BUDGET_S; the collection window starts afterwards.
+# Module-level copies so tests can monkeypatch them.
 CALL_TIMEOUT_S = CONSUMER_CALL_S
 SETUP_BUDGET_S = CONSUMER_SETUP_BUDGET_S
 

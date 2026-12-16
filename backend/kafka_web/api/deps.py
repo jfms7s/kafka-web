@@ -45,7 +45,7 @@ ClusterManagerDep = Annotated[ClusterManager, Depends(get_cluster_manager)]
 
 
 def writable_cluster(name: str, store: StoreDep) -> ClusterConfig:
-    """The cluster named in the path, provided it accepts write actions (spec §1.5)."""
+    """The cluster named in the path, provided it accepts write actions."""
     cfg = store.get(name)
     if cfg.read_only:
         raise Forbidden(f"Cluster {name!r} is read-only", code="read_only_cluster")

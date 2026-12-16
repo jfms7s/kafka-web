@@ -1,4 +1,4 @@
-"""Message endpoints (spec §3, §5): bounded snapshot reads and publishing (single and bulk)."""
+"""Message endpoints: bounded snapshot reads and publishing (single and bulk)."""
 
 from typing import Annotated
 
@@ -22,7 +22,7 @@ from kafka_web.services.consume import consume_snapshot
 
 router = APIRouter()
 
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # spec §5: bulk files are at most 10 MB
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # bulk files are at most 10 MB
 FLUSH_TIMEOUT_S = PUBLISH_FLUSH_S  # kept as a module attribute: tests patch it
 
 

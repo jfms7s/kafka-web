@@ -114,8 +114,6 @@ class ConnectionRegistry:
         self._connections: dict[str, ClusterConnection] = {}
         self._slots: dict[str, _Slot] = {}
 
-    # --- connections --------------------------------------------------------------------------
-
     def get(self, name: str) -> ClusterConnection:
         """The cached connection, or a new one. Connects are single-flight per cluster: requests
         arriving while a connect is in flight share its result or error instead of queueing up
@@ -206,8 +204,6 @@ class ConnectionRegistry:
             except Exception as exc:  # the message may carry client config: log the type only
                 logger.warning("Closing connection %r failed: %s", name, type(exc).__name__)
 
-    # --- configuration ------------------------------------------------------------------------
-
     def _client_config(self, name: str) -> dict[str, str]:
         """Resolved librdkafka config of a saved cluster, read from the store at connect time.
 
@@ -227,8 +223,6 @@ class ConnectionRegistry:
         """Run the connectivity check for `conf` with a throwaway admin client; nothing is kept
         and no connection is cached."""
         self._connected_admin(conf)
-
-    # --- internals ----------------------------------------------------------------------------
 
     def _cached(self, name: str) -> ClusterConnection | None:
         with self._lock:

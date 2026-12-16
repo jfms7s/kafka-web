@@ -1,4 +1,4 @@
-"""Live stream WebSocket (spec §4): bridges a live-stream worker thread to the browser.
+"""Live stream WebSocket: bridges a live-stream worker thread to the browser.
 
 Frames sent: `{"type": "messages", "items": [...]}` (at most 100 per frame and about 4 Mi characters
 of JSON, unless one message alone is bigger; flushed at least every 100 ms), `{"type": "dropped",
@@ -43,10 +43,7 @@ logger = logging.getLogger(__name__)
 BATCH_SIZE = 100
 FLUSH_INTERVAL_S = 0.1
 # A message frame is closed once its JSON passes this many characters (a single message bigger than
-# it goes alone). Characters, not UTF-8 bytes: non-ASCII is not escaped, so a frame can reach about
-# 4x this on the wire (~16 MiB). Building one frame blocks a thread for time proportional to its
-# size (~1 s for 291 MB) and the event loop sends it whole; this keeps both small and costs nothing
-# on normal topics.
+# it goes alone).
 FRAME_MAX_CHARS = 4 * 1024 * 1024
 # The worker needs at most WORST_CASE_STOP_S to notice the stop; the margin covers closing the
 # consumer and thread scheduling.

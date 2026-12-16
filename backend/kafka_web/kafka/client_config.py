@@ -30,31 +30,15 @@ from kafka_web.kafka.timeouts import MESSAGE_TIMEOUT_MS, SOCKET_CONNECTION_SETUP
 logger = logging.getLogger(__name__)
 
 CLIENT_ID = "kafka-web"
-# Defaults under the user's `extra`: a TCP/TLS connect never waits longer than the admin calls.
 CLIENT_DEFAULTS = {"socket.connection.setup.timeout.ms": SOCKET_CONNECTION_SETUP_TIMEOUT_MS}
 PRODUCER_DEFAULTS = {"message.timeout.ms": MESSAGE_TIMEOUT_MS}
-# Forced over the user's `extra`: no client of ours may ever create a topic. A metadata request
-# for a missing topic would otherwise create it on a broker that allows auto-creation (read-only
-# clusters included), and a topic deleted between publish's existence check and produce() would
-# be silently re-created.
+# Forced over `extra`: no client of ours may ever create a topic (metadata requests auto-create).
 FORCED = {"allow.auto.create.topics": "false"}
-# Snapshot consumers only: a snapshot reads about `count` messages and stops, so librdkafka must not
-# prefetch its defaults (100,000 messages, 64 MiB, both for the consumer's whole fetch queue). The
-# queue minimum follows `count` (never below SNAPSHOT_MIN_QUEUED_MESSAGES); the byte cap is per
-# client (`queued.max.messages.kbytes` is not an allowed `extra` key, so the cap is the value).
+# Snapshot consumers only: bound librdkafka's prefetch queue; the message minimum follows `count`.
 SNAPSHOT_MIN_QUEUED_MESSAGES = 1_000
 SNAPSHOT_QUEUED_MAX_KBYTES = 4_096
-# Stream consumers only: a replay stops polling while the browser is behind and relies on
-# librdkafka to stop fetching once its prefetch is full. The default 64 MiB would let a stalled
-# replay hold far more than the stream's own queue. Only the byte cap is lowered: the message
-# limit stays at 100,000, which binds first for tiny messages (measured: 1-byte messages, about
-# 100,000 read ahead and ~48 MiB of librdkafka overhead), because lowering it slowed replays of
-# small messages 2-3x. Smaller
-# caps cost throughput, since every refill of an emptied prefetch waits a fetch round trip:
-# against a mock cluster 1 MiB ran a replay at ~12k msg/s and 256 KiB at ~5k msg/s, while 4 MiB
-# and more kept up with the drain (~27k msg/s) on that small topic; 8 MiB leaves headroom.
+# Stream consumers only: byte cap on the prefetch queue.
 STREAM_QUEUED_MAX_KBYTES = 8_192
-# Forced over `extra` on TLS clusters (step 4).
 TLS_VERIFICATION = {
     "enable.ssl.certificate.verification": "true",
     "ssl.endpoint.identification.algorithm": "https",
@@ -85,8 +69,7 @@ def build_client_config(
     conf["client.id"] = CLIENT_ID
     conf.update(_allowed_extra(cfg))
     if cfg.uses_tls:
-        # Forced after `extra`, like FORCED: TLS verification can't be turned off.
-        # Old clusters.yaml entries may still carry an opt-out; this value wins over it.
+        # After `extra`: TLS verification can't be turned off.
         conf.update(TLS_VERIFICATION)
     return conf
 
@@ -98,7 +81,7 @@ def _allowed_extra(cfg: ClusterConfig) -> dict[str, str]:
         raise ValueError(f"extra holds properties that load code: {', '.join(blocked)}")
     for key in cfg.extra:
         if key not in ALLOWED_EXTRA_KEYS:
-            # Old clusters.yaml entries may predate the allowlist; never log the value.
+            # Never log the value.
             logger.warning(
                 "Ignoring extra property %r of cluster %r: not in the allowed list", key, cfg.name
             )

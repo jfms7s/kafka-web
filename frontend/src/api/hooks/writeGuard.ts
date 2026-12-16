@@ -16,7 +16,7 @@ export type WriteGuard =
     }
 
 /**
- * The one read-only policy for write actions (spec §8: disabled with an explanation).
+ * The one read-only policy for write actions (disabled, with an explanation).
  * `readOnlyReason` is the explanation the view shows on a read-only cluster.
  */
 export function useWriteGuard(cluster: string, readOnlyReason: string): WriteGuard {

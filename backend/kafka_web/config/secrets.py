@@ -7,7 +7,7 @@ import keyring.backends.fail
 import keyring.backends.null
 import keyring.errors
 
-from kafka_web.errors import KeyringUnavailable  # also importable from here, as before
+from kafka_web.errors import KeyringUnavailable
 
 _NO_KEYRING_MESSAGE = (
     "No usable OS keyring is available; secrets cannot be stored. "

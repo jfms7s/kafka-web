@@ -421,7 +421,7 @@ def test_probe_failure_is_explained(registry: ConnectionRegistry, fakes: Fakes):
     assert registry.active() == []
 
 
-# --- fix round 1 -------------------------------------------------------------------------------
+# --- concurrency and lifecycle ---------------------------------------------------------------
 
 
 def run_threads(n: int, target) -> list[Any]:

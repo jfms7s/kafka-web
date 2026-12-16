@@ -4,7 +4,7 @@ import { ApiError } from './client'
 export type FieldErrors = Partial<Record<string, string>>
 
 /**
- * Show a failed request's error where it belongs (spec §8): under the input the server named
+ * Show a failed request's error where it belongs: under the input the server named
  * in `field` when the form has that input (replacing the form's field errors), otherwise as a
  * toast.
  */

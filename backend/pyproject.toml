@@ -2,8 +2,6 @@
 name = "kafka-web"
 version = "0.2.0"
 description = "Local web UI for Apache Kafka"
-# The unit suite passed on Python 3.13.17 on 2026-12-07 (integration tests not run there);
-# CI covers 3.12 only, and .python-version stays on 3.12.
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "confluent-kafka>=2.15",
@@ -11,11 +9,8 @@ dependencies = [
     "fastapi>=0.142.2",
     "keyring>=25.7.0",
     "pydantic>=2.13.5",
-    # pyjks is unmaintained (last release 2020). It depends on twofish 0.3.0 (2013), a C extension
-    # compiled on every install (needs a C compiler and Python headers) that fails to import on
-    # Python 3.12+ ("No module named 'imp'"). Tolerated because pyjks imports it only for BKS/UBER
-    # keystores, which kafka-web never reads; test_jks_loading_never_imports_twofish guards that.
-    # See the kafka-web issue note review-pyjks-unmaintained-twofish-broken (vault).
+    # pyjks pulls in twofish, which only loads for BKS/UBER keystores (never read here);
+    # test_jks_loading_never_imports_twofish guards that.
     "pyjks>=20.0.0",
     "python-multipart>=0.0.32",
     "pyyaml>=6.0.3",
@@ -45,13 +40,8 @@ per_rule_ignores = { DEP002 = ["uvicorn"] }
 # Mutates the backend package except the live stream. Run it through scripts/ci/mutation.sh, which
 # keeps the mutants away from the real config directory, the OS keyring and (locally) the network.
 source_paths = ["kafka_web"]
-# The live stream (WebSocket route and worker thread) is left out to keep a run under 45 minutes:
-# a mutant that breaks it leaves its test blocked on a WebSocket receive until mutmut's wall
-# timeout (about 2 minutes each), and a full run was on course for well over an hour.
 do_not_mutate = ["kafka_web/api/stream.py", "kafka_web/services/stream.py"]
-# The unit tests only (about 25 s): they use fake Kafka clients and an in-memory keyring. The
-# integration suite (tests/integration, `-m integration`) starts Kafka containers and stays out,
-# so the score is a lower bound.
+# Unit tests only: the integration suite needs Kafka containers, so the score is a lower bound.
 pytest_add_cli_args_test_selection = ["tests/unit"]
 
 [tool.ruff]

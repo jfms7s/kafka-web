@@ -25,7 +25,7 @@ from tests.integration.conftest import (
 
 pytestmark = pytest.mark.integration
 
-MAX_FAILURE_S = 15  # Review Focus 1: a dead or wrong broker answers within ~12 s, never hangs
+MAX_FAILURE_S = 15  # a dead or wrong broker answers within ~12 s, never hangs
 
 
 def other_ca() -> x509.Certificate:

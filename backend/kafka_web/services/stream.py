@@ -1,4 +1,4 @@
-"""Live streaming (spec §4): a consumer thread feeding a bounded queue.
+"""Live streaming: a consumer thread feeding a bounded queue.
 
 A `latest` tail drops the oldest messages under pressure. A replay (`offset`, `timestamp`) never
 drops: when the queue is full the worker holds the one message it has already polled and stops
@@ -48,10 +48,7 @@ from kafka_web.kafka.errors import map_kafka_exception, mapped_kafka_call
 from kafka_web.services.offsets import plan_start_offsets
 
 QUEUE_SIZE = 1000
-# The queue also holds at most this many payload bytes (keys, values, headers). The count bound
-# alone allowed ~1.4 GB of raw messages on a topic of large records; 64 MiB keeps a stream's raw
-# backlog small next to the ~4 GB a workstation may have free, and still holds 1000 messages
-# of up to ~64 KiB, so ordinary topics never hit it.
+# The queue also holds at most this many payload bytes (keys, values, headers).
 QUEUE_MAX_BYTES = 64 * 1024 * 1024
 POLL_INTERVAL_S = 0.5
 HELD_WAIT_S = 0.01  # a replay holding a message for a full queue rechecks this often

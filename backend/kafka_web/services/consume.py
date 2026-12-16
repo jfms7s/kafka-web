@@ -1,4 +1,4 @@
-"""Snapshot consumption (spec §3): read a bounded batch of messages from a topic and return it.
+"""Snapshot consumption: read a bounded batch of messages from a topic and return it.
 
 Each call owns a short-lived consumer that uses `assign()` only: it never subscribes, never
 commits and never joins a group, so browsing leaves no consumer group behind. The setup helpers it

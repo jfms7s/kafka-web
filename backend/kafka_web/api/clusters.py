@@ -1,4 +1,4 @@
-"""Cluster management endpoints (spec §1.6)."""
+"""Cluster management endpoints."""
 
 from fastapi import APIRouter, Response, status
 

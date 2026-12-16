@@ -1,4 +1,4 @@
-"""Cluster lifecycle (spec §1.4, §1.6): create, update, delete and "Test connection".
+"""Cluster lifecycle: create, update, delete and "Test connection".
 
 `ClusterManager` is the one service that changes saved clusters together with their open
 connections. It is also the only service allowed to touch the `ConnectionRegistry`; routers and

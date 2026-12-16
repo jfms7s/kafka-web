@@ -1,4 +1,4 @@
-"""Human-readable renderings of Kafka config values (spec §2); raw values are kept elsewhere."""
+"""Human-readable renderings of Kafka config values; raw values are kept elsewhere."""
 
 UNLIMITED = "unlimited"
 # Kafka's "no limit" values: -1, and Long.MAX_VALUE (for example `max.compaction.lag.ms`).

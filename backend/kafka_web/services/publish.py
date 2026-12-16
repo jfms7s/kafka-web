@@ -1,4 +1,4 @@
-"""Message publishing (spec §5): header and bulk-file parsing, and delivery over a producer."""
+"""Message publishing: header and bulk-file parsing, and delivery over a producer."""
 
 import csv
 import io
@@ -158,7 +158,7 @@ def parse_csv(content: bytes, key_column: str | None, value_column: str | None) 
 
 
 def _csv_items(text: str, key_column: str | None, value_column: str | None) -> list[Item]:
-    rows = (row for row in csv.reader(io.StringIO(text, newline="")) if row)  # skip blank lines
+    rows = (row for row in csv.reader(io.StringIO(text, newline="")) if row)
     columns = next(rows, [])
     _check_csv_header(columns, key_column, value_column)
 
@@ -384,7 +384,7 @@ def _send(
     deliveries = [_Delivery() for _ in messages]
     for message, delivery in zip(messages, deliveries, strict=True):
         _produce(producer, topic, message, delivery, flush_timeout)
-        producer.poll(0)  # serve delivery reports as we go
+        producer.poll(0)
     unflushed = producer.flush(flush_timeout)
     if unflushed == 0:
         # The queue is empty, but a report taken off it by another thread may still be running.
