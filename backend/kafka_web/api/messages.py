@@ -15,15 +15,14 @@ from kafka_web.api.schemas import (
 )
 from kafka_web.api.uploads import read_upload
 from kafka_web.errors import ValidationFailed
+from kafka_web.kafka import timeouts
 from kafka_web.kafka.registry import ConnectionRegistry
-from kafka_web.kafka.timeouts import PUBLISH_FLUSH_S
 from kafka_web.services import publish as publishing
 from kafka_web.services.consume import consume_snapshot
 
 router = APIRouter()
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # bulk files are at most 10 MB
-FLUSH_TIMEOUT_S = PUBLISH_FLUSH_S  # kept as a module attribute: tests patch it
 
 
 @router.get("/clusters/{name}/topics/{topic}/messages")
@@ -63,7 +62,9 @@ def publish_message(
         headers=headers,
         partition=body.partition,
     )
-    partition, offset = publishing.publish_one(connection.producer, topic, message, FLUSH_TIMEOUT_S)
+    partition, offset = publishing.publish_one(
+        connection.producer, topic, message, timeouts.PUBLISH_FLUSH_S
+    )
     return PublishedView(ok=True, partition=partition, offset=offset)
 
 
@@ -104,7 +105,7 @@ def _publish_bulk(
     items = publishing.parse_bulk(content, key_column, value_column)
     connection = open_connection(registry, name)
     publishing.require_topic(connection.admin, topic)
-    result = publishing.publish(connection.producer, topic, items, FLUSH_TIMEOUT_S)
+    result = publishing.publish(connection.producer, topic, items, timeouts.PUBLISH_FLUSH_S)
     return BatchResultView.model_validate(result, from_attributes=True)
 
 

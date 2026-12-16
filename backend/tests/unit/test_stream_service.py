@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from kafka_web.api.schemas import StreamRequest
 from kafka_web.errors import BrokerError, NotFound, ValidationFailed
+from kafka_web.kafka import timeouts
 from kafka_web.kafka.consumer import validate_start
 from kafka_web.services import stream as stream_service
 from kafka_web.services.stream import BoundedDropQueue, StreamWorker
@@ -648,7 +649,7 @@ def test_setup_retries_timed_out_slices_within_its_budget(
 
 def test_setup_gives_up_when_its_budget_is_spent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(stream_service, "SETUP_SLICE_S", 0.1)
-    monkeypatch.setattr(stream_service, "SETUP_BUDGET_S", 0.35)
+    monkeypatch.setattr(timeouts, "CONSUMER_SETUP_BUDGET_S", 0.35)
     consumers = LiveConsumers(hanging_metadata_calls=1000)
     worker, _, _ = start_worker(consumers)
 
@@ -662,7 +663,7 @@ def test_setup_gives_up_when_its_budget_is_spent(monkeypatch: pytest.MonkeyPatch
 
 def test_instantly_failing_setup_calls_do_not_spin(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(stream_service, "SETUP_SLICE_S", 0.1)
-    monkeypatch.setattr(stream_service, "SETUP_BUDGET_S", 0.35)
+    monkeypatch.setattr(timeouts, "CONSUMER_SETUP_BUDGET_S", 0.35)
     consumers = LiveConsumers(failing_metadata_calls=1000)  # brokers refuse connections
     worker, _, _ = start_worker(consumers)
 

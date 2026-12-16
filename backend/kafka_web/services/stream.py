@@ -36,9 +36,9 @@ from confluent_kafka.admin import AdminClient
 
 from kafka_web.api.schemas.stream import StreamRequest
 from kafka_web.errors import AppError
+from kafka_web.kafka import timeouts
 from kafka_web.kafka.client_config import consumer_isolation_level, stream_consumer_config
 from kafka_web.kafka.consumer import (
-    SETUP_BUDGET_S,
     Budget,
     fetch_watermarks,
     lookup_timestamp_offsets,
@@ -52,9 +52,9 @@ QUEUE_SIZE = 1000
 QUEUE_MAX_BYTES = 64 * 1024 * 1024
 POLL_INTERVAL_S = 0.5
 HELD_WAIT_S = 0.01  # a replay holding a message for a full queue rechecks this often
-# Setup calls (metadata, watermarks, offsets-for-times) share SETUP_BUDGET_S, but each attempt
-# waits at most SETUP_SLICE_S and timed-out attempts are retried: between slices the stop event
-# is checked, so a client leaving during a slow setup is honoured within about a second.
+# Setup calls (metadata, watermarks, offsets-for-times) share CONSUMER_SETUP_BUDGET_S, but each
+# attempt waits at most SETUP_SLICE_S and timed-out attempts are retried: between slices the
+# stop event is checked, so a client leaving during a slow setup is honoured within about a second.
 SETUP_SLICE_S = 1.0
 PROBE_TIMEOUT_S = 2.0  # how long an _ALL_BROKERS_DOWN report is double-checked with a metadata call
 # How long a stop can take to be honoured once the worker is in its loop: a poll in flight, then
@@ -91,7 +91,7 @@ class _SlicedBudget(Budget):
     """The setup budget, handed out in slices of at most SETUP_SLICE_S; stops when told to."""
 
     def __init__(self, stop: threading.Event):
-        super().__init__(SETUP_BUDGET_S, time.monotonic)
+        super().__init__(timeouts.CONSUMER_SETUP_BUDGET_S, time.monotonic)
         self._stop = stop
 
     def call_timeout(self) -> float:

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from kafka_web.api import messages as messages_api
 from kafka_web.api.app import create_app
 from kafka_web.config.store import ClusterStore
+from kafka_web.kafka import timeouts
 from kafka_web.kafka.registry import ConnectionRegistry
 from kafka_web.services.publish import MAX_BULK_ROWS
 from tests.fakes import DeliveringProducer, Fakes, partition, topic_meta
@@ -180,12 +181,13 @@ def test_single_publish_delivery_failure_is_mapped(harness: Harness) -> None:
 
 def test_single_publish_undelivered_is_504(harness: Harness, monkeypatch) -> None:
     harness.producer.silent = {0}
-    monkeypatch.setattr(messages_api, "FLUSH_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(timeouts, "PUBLISH_FLUSH_S", 0.05)
 
     response = harness.client.post(SINGLE, json={"value": "x"})
 
     assert response.status_code == 504
     assert response.json()["code"] == "kafka_timeout"
+    assert harness.producer.flush_timeouts == [0.05]
 
 
 def test_publish_uses_a_flush_timeout_of_30_seconds(harness: Harness) -> None:

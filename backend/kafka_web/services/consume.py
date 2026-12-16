@@ -15,9 +15,9 @@ from confluent_kafka import Consumer, KafkaError, Message, TopicPartition
 from confluent_kafka.admin import AdminClient
 
 from kafka_web.api.schemas.messages import MessageView, SnapshotRequest
+from kafka_web.kafka import timeouts
 from kafka_web.kafka.client_config import consumer_isolation_level, snapshot_consumer_config
 from kafka_web.kafka.consumer import (
-    SETUP_BUDGET_S,
     Budget,
     fetch_watermarks,
     lookup_timestamp_offsets,
@@ -127,7 +127,7 @@ def _snapshot(
     params: SnapshotRequest,
     clock: Callable[[], float],
 ) -> list[MessageView]:
-    setup = Budget(SETUP_BUDGET_S, clock)
+    setup = Budget(timeouts.CONSUMER_SETUP_BUDGET_S, clock)
     partitions = partition_ids(consumer, topic, params.partition, setup)
     isolation = consumer_isolation_level(consumer_conf)
     watermarks = fetch_watermarks(admin, topic, partitions, setup, isolation)

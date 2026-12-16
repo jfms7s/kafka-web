@@ -13,14 +13,11 @@ from confluent_kafka import Consumer, IsolationLevel, TopicPartition
 from confluent_kafka.admin import AdminClient, OffsetSpec
 
 from kafka_web.errors import AppError, KafkaTimeout, NotFound, ValidationFailed
+from kafka_web.kafka import timeouts
 from kafka_web.kafka.errors import map_kafka_exception, mapped_kafka_call
 from kafka_web.kafka.list_offsets import request_offsets, resolve_offsets
-from kafka_web.kafka.timeouts import CONSUMER_CALL_S, CONSUMER_SETUP_BUDGET_S
 
-# Setup calls share SETUP_BUDGET_S; the collection window starts afterwards.
-# Module-level copies so tests can monkeypatch them.
-CALL_TIMEOUT_S = CONSUMER_CALL_S
-SETUP_BUDGET_S = CONSUMER_SETUP_BUDGET_S
+# Setup calls share CONSUMER_SETUP_BUDGET_S; the collection window starts afterwards.
 
 
 class StartParams(Protocol):
@@ -62,7 +59,7 @@ class Budget:
         remaining = self.remaining()
         if remaining <= 0:
             raise KafkaTimeout("Kafka did not answer the setup calls in time")
-        return min(CALL_TIMEOUT_S, remaining)
+        return min(timeouts.CONSUMER_CALL_S, remaining)
 
 
 def partition_ids(consumer: Consumer, topic: str, wanted: int | None, budget: Budget) -> list[int]:
