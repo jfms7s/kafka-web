@@ -1,6 +1,5 @@
 """Snapshot consumption against a real broker."""
 
-import time
 from collections.abc import Callable
 from typing import Any
 
@@ -9,12 +8,41 @@ from confluent_kafka import Producer
 from confluent_kafka.admin import AdminClient
 from fastapi.testclient import TestClient
 
+from kafka_web.services import consume
 from tests.integration.conftest import Broker, over_every_broker
 
 pytestmark = pytest.mark.integration
 
 BASE_TS = 1_700_000_000_000
 BINARY = b"\xff\xfe\x00\x01"
+
+
+SNAPSHOT_TIMEOUT_S = 30
+
+
+@pytest.fixture
+def receives(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The size of every batch the snapshot loop received, in order.
+
+    An early stop is proved by this log rather than a stopwatch: a read that ran to its deadline
+    would have polled the idle topic once per slice, SNAPSHOT_TIMEOUT_S / POLL_SLICE_S times.
+    """
+    log: list[int] = []
+    receive = consume._receive
+
+    def recording(*args: Any, **kwargs: Any) -> list[Any]:
+        batch = receive(*args, **kwargs)
+        log.append(len(batch))
+        return batch
+
+    monkeypatch.setattr(consume, "_receive", recording)
+    return log
+
+
+def stopped_early(receives: list[int]) -> bool:
+    """Ended because every partition was at its end: on a read batch, well before the deadline."""
+    idle_polls_to_the_deadline = SNAPSHOT_TIMEOUT_S / consume.POLL_SLICE_S
+    return bool(receives) and receives[-1] > 0 and len(receives) < idle_polls_to_the_deadline
 
 
 @pytest.fixture
@@ -51,13 +79,13 @@ def keys(messages: list[dict[str, Any]]) -> list[str]:
 
 @over_every_broker
 def test_earliest_returns_everything_and_stops_early(
-    api: TestClient, cluster: str, filled_topic: str
+    api: TestClient, cluster: str, filled_topic: str, receives: list[int]
 ) -> None:
-    started = time.monotonic()
-    messages = snapshot(api, cluster, filled_topic, start="earliest", count=100, timeout=30)
-    elapsed = time.monotonic() - started
+    messages = snapshot(
+        api, cluster, filled_topic, start="earliest", count=100, timeout=SNAPSHOT_TIMEOUT_S
+    )
 
-    assert elapsed < 3, f"early stop expected, took {elapsed:.1f}s"
+    assert stopped_early(receives), receives
     assert keys(messages) == [f"k{i}" for i in range(30)]  # sorted by timestamp
     first, second = messages[0], messages[1]
     assert (first["partition"], first["offset"]) == (0, 0)
@@ -138,16 +166,18 @@ def test_null_key_and_tombstone(
 
 @pytest.mark.parametrize("start", ["earliest", "latest"])
 def test_snapshot_empty_topic_returns_fast(
-    api: TestClient, cluster: str, topic_factory: Callable[..., str], start: str
+    api: TestClient,
+    cluster: str,
+    topic_factory: Callable[..., str],
+    start: str,
+    receives: list[int],
 ) -> None:
     topic = topic_factory(partitions=3)
 
-    started = time.monotonic()
-    messages = snapshot(api, cluster, topic, start=start, timeout=30)
-    elapsed = time.monotonic() - started
+    messages = snapshot(api, cluster, topic, start=start, timeout=SNAPSHOT_TIMEOUT_S)
 
     assert messages == []
-    assert elapsed < 2, f"empty topic took {elapsed:.1f}s"
+    assert receives == []  # nothing to read: no poll, so no idle wait
 
 
 def test_unknown_topic_is_404(api: TestClient, cluster: str) -> None:
@@ -184,7 +214,11 @@ def test_browsing_leaves_no_consumer_group(
 
 @over_every_broker
 def test_latest_returns_the_committed_tail_while_a_transaction_is_open(
-    api: TestClient, cluster: str, broker: Broker, topic_factory: Callable[..., str]
+    api: TestClient,
+    cluster: str,
+    broker: Broker,
+    topic_factory: Callable[..., str],
+    receives: list[int],
 ) -> None:
     # The high watermark sits past the open transaction's records, the last stable offset (what
     # a read_committed consumer can read up to) before them. A `latest` snapshot that counted
@@ -204,12 +238,12 @@ def test_latest_returns_the_committed_tail_while_a_transaction_is_open(
             producer.produce(topic, key=f"open{i}".encode(), value=b"pending", partition=0)
         assert producer.flush(10) == 0
 
-        started = time.monotonic()
-        messages = snapshot(api, cluster, topic, start="latest", count=3, timeout=30)
-        elapsed = time.monotonic() - started
+        messages = snapshot(
+            api, cluster, topic, start="latest", count=3, timeout=SNAPSHOT_TIMEOUT_S
+        )
     finally:
         producer.abort_transaction(10)
 
     # The last stable offset is 6 (offset 5 is the commit marker): the last 3 offsets hold c3, c4.
     assert keys(messages) == ["c3", "c4"]
-    assert elapsed < 5, f"the snapshot took {elapsed:.1f}s"
+    assert stopped_early(receives), receives  # it did not wait on the open transaction

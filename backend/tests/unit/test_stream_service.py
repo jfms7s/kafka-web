@@ -349,7 +349,7 @@ def test_polls_use_the_poll_interval() -> None:
     consumers = LiveConsumers()
     worker, _, stop = start_worker(consumers)
     consumer = started(consumers)
-    time.sleep(POLL_S * 2.5)
+    assert wait_until(lambda: len(consumer.poll_timeouts) >= 4)  # the pre-assign poll, then 3
     stopped(worker, stop)
 
     assert consumer.poll_timeouts
@@ -364,13 +364,14 @@ def test_stop_event_ends_the_loop_within_one_poll_interval_and_closes_consumer()
     worker, _, stop = start_worker(consumers)
     consumer = started(consumers)
 
-    began = time.monotonic()
+    polls_before = len(consumer.poll_timeouts)
     stop.set()
-    worker.join(timeout=2)
-    elapsed = time.monotonic() - began
+    worker.join(timeout=10)
 
     assert not worker.is_alive()
-    assert elapsed < POLL_S + 0.1
+    # At most the poll that was already in flight, plus one begun before the flag was seen: the
+    # loop checks the flag before every poll, so it ends within one poll interval.
+    assert len(consumer.poll_timeouts) - polls_before <= 1
     assert consumer.closed
     assert consumer.calls[-1] == "close"
     assert worker.error is None
@@ -617,13 +618,13 @@ def test_stop_during_a_hanging_setup_ends_the_worker_within_about_a_second() -> 
     worker, _, stop = start_worker(consumers)
     consumer = wait_for_metadata_call(consumers)
 
-    began = time.monotonic()
     stop.set()
-    worker.join(timeout=3)
-    elapsed = time.monotonic() - began
+    worker.join(timeout=10)  # a hang guard: the slice in flight is 1 s
 
     assert not worker.is_alive()
-    assert elapsed < stream_service.SETUP_SLICE_S + 0.3
+    # The slice in flight is waited out, then the stop is seen: no second attempt starts (the
+    # 10 s setup budget would allow many).
+    assert len(consumer.metadata_call_times) == 1
     assert consumer.closed
     assert consumer.assigned is None
     assert worker.error is None  # stopping is not a failure
@@ -842,12 +843,15 @@ def test_a_stop_while_a_message_is_held_ends_promptly_and_closes_the_consumer() 
     worker, stop, consumer = start_full_replay(queue)
     assert wait_until(lambda: consumer.polled == 11)
 
-    began = time.monotonic()
+    polls_before = len(consumer.poll_timeouts)
     stop.set()
-    worker.join(timeout=2)
+    worker.join(timeout=10)
 
+    # Ended by the stop, not by the browser catching up: the queue is still full and the held
+    # message was never polled past, and no further poll began.
     assert not worker.is_alive()
-    assert time.monotonic() - began < 0.2  # far below a poll interval: the held wait is short
+    assert len(consumer.poll_timeouts) == polls_before
+    assert consumer.polled == 11
     assert consumer.closed
     assert worker.error is None
 

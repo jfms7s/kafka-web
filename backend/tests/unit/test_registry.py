@@ -444,24 +444,49 @@ def run_threads(n: int, target) -> list[Any]:
     return results
 
 
+def hold_attempt_until_waiters(monkeypatch: pytest.MonkeyPatch, waiters: int) -> threading.Event:
+    """Returns an event set once `waiters` requests are blocked on the in-flight connect.
+
+    A test holds the connect open until then, so the waiters share it however slowly its threads
+    start, instead of sleeping and hoping they have all arrived.
+    """
+    all_waiting = threading.Event()
+    lock = threading.Lock()
+    count = 0
+
+    class CountingEvent(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            nonlocal count
+            with lock:
+                count += 1
+                if count >= waiters:
+                    all_waiting.set()
+            return super().wait(timeout)
+
+    class CountingAttempt(registry_module._Attempt):
+        def __init__(self) -> None:
+            super().__init__()
+            self.done = CountingEvent()
+
+    monkeypatch.setattr(registry_module, "_Attempt", CountingAttempt)
+    return all_waiting
+
+
 def test_concurrent_gets_on_a_dead_cluster_share_one_attempt(
-    store: ClusterStore, registry: ConnectionRegistry, fakes: Fakes
+    store: ClusterStore, registry: ConnectionRegistry, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
 ):
     store.create(plaintext())
-    duration = 0.3
+    all_waiting = hold_attempt_until_waiters(monkeypatch, 4)
 
     def slow_failure(admin):
-        time.sleep(duration)
+        assert all_waiting.wait(timeout=10), "the other four requests never queued behind it"
         raise KafkaException(KafkaError(KafkaError._TIMED_OUT, "Failed to get metadata"))
 
     fakes.on_list_topics = slow_failure
-    started = time.monotonic()
     results = run_threads(5, lambda: registry.get("dev"))
-    elapsed = time.monotonic() - started
 
     assert all(isinstance(r, BrokerError) for r in results), results
-    assert elapsed < 2 * duration  # one shared attempt, not five serialized ones
-    assert len(fakes.admins) == 1
+    assert len(fakes.admins) == 1  # one shared attempt, not five serialized ones
     assert len({id(r) for r in results}) == 5  # each waiter raises its own exception object
     assert all(r.code == "broker_unreachable" for r in results)
 
@@ -472,12 +497,13 @@ def test_concurrent_gets_on_a_dead_cluster_share_one_attempt(
 
 
 def test_waiters_receive_the_connection_of_the_shared_attempt(
-    store: ClusterStore, registry: ConnectionRegistry, fakes: Fakes
+    store: ClusterStore, registry: ConnectionRegistry, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
 ):
     store.create(plaintext())
+    all_waiting = hold_attempt_until_waiters(monkeypatch, 4)
 
     def slow(admin):
-        time.sleep(0.2)
+        assert all_waiting.wait(timeout=10), "the other four requests never queued behind it"
         return object()
 
     fakes.on_list_topics = slow
@@ -608,13 +634,16 @@ def test_close_all_closes_every_connection_despite_failures(
     assert "hunter2" not in caplog.text
 
 
-def test_waiters_get_a_clone_of_errors_with_keyword_only_init(store: ClusterStore, fakes: Fakes):
+def test_waiters_get_a_clone_of_errors_with_keyword_only_init(
+    store: ClusterStore, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+):
     from kafka_web.config.truststore import TruststoreError
 
     store.create(plaintext())
+    all_waiting = hold_attempt_until_waiters(monkeypatch, 2)
 
     def check(admin):
-        time.sleep(0.2)
+        assert all_waiting.wait(timeout=10), "the other two requests never queued behind it"
         raise TruststoreError("bad truststore", code="truststore_invalid")
 
     registry = ConnectionRegistry(

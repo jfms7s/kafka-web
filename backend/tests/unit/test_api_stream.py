@@ -224,11 +224,12 @@ def test_client_leaving_during_a_hanging_setup_stops_the_worker_promptly(
     with client.websocket_connect(URL):
         consumer = consumers.wait_for_consumer()
         assert within(2, lambda: bool(consumer.metadata_call_times))
-        left_at = time.monotonic()
 
-    assert consumer.closed_event.wait(2)
-    assert no_stream_threads_within(2)
-    assert time.monotonic() - left_at < 1.6  # about one setup slice, not the 10 s budget
+    # The slice in flight is waited out, then the stop is seen: no second attempt starts (the
+    # 10 s budget would allow many). The waits are only hang guards: a slice is 1 s.
+    assert consumer.closed_event.wait(10)
+    assert no_stream_threads_within(10)
+    assert len(consumer.metadata_call_times) == 1
     assert consumer.assigned is None
     assert within(2, lambda: active_streams(client) == 0)
 
