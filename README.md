@@ -48,18 +48,23 @@ anyone else, and this is a deliberate choice, not a gap waiting to be filled.
 
 - **Use it locally only.** Run it on your own workstation and open it in a browser on that same
   machine.
-- **Never bind it beyond loopback.** `./start.sh` binds `127.0.0.1` (backend `:8000`, Vite
-  `:5173`); do not change `--host` to `0.0.0.0` or a LAN address, and do not put it behind a
-  reverse proxy, a tunnel or a port forward. The `Host` allowlist below is the only thing standing
-  in the way of remote use, and it is not authentication.
+- **Never bind it beyond loopback.** `./start.sh` binds `127.0.0.1` (the backend on `:8000`, and
+  in dev mode Vite on `:5173`). Do not edit the `--host 127.0.0.1` in `start.sh` or `server.host`
+  in `frontend/vite.config.ts` to `0.0.0.0` or a LAN address, and do not put it behind a reverse
+  proxy, a tunnel or a port forward. The loopback bind is what keeps other machines out. The
+  `Host` allowlist below is not a substitute: it stops browsers being steered at the app by DNS
+  rebinding, but any other client can send `Host: localhost`.
 - **Every local process is trusted.** There is no login, session or token, and none is planned:
   any process that can open a connection to `127.0.0.1:8000` gets the whole API. That includes
   other programs you run, other user accounts on the same machine and containers that share the
   host network. Such a process can read messages and open live streams on every saved cluster;
   publish, create and delete consumer groups and reset offsets on every cluster that is not
-  `read_only`; run a connection test with a saved cluster's stored SASL password; and add, edit or
-  delete clusters. The `Origin` check below stops other *web pages* in your browser; it does not
-  stop a local program, which simply sends no `Origin` header.
+  `read_only`; add, edit or delete clusters; and connect to or test a saved cluster with its stored
+  SASL password (kafka-web only sends that password to the brokers, protocol and mechanism it was
+  saved for, see [Security behaviour](#security-behaviour)). The `Origin` check below stops
+  other *web pages* in your browser; it does not stop a local program, which simply sends no
+  `Origin` header. A process running as your own user can also read `~/.config/kafka-web` and,
+  usually, your keyring directly, without going through kafka-web at all.
 - **`read_only` and the typed confirmations guard against mistakes, not against other
   processes.** The confirmations only ask for a name the caller already knows, so a local program
   can also make a read-only cluster writable through the API. Still mark clusters you must not
