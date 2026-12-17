@@ -41,13 +41,42 @@ cd frontend && npm ci && cd ..   # once
 The server binds `127.0.0.1` only. Open <http://127.0.0.1:8000> (prod) or <http://localhost:5173>
 (dev), add a cluster in the UI and connect.
 
+### Trust model: local use only
+
+kafka-web is a local tool for one person on their own machine. It is not built to be served to
+anyone else, and this is a deliberate choice, not a gap waiting to be filled.
+
+- **Use it locally only.** Run it on your own workstation and open it in a browser on that same
+  machine.
+- **Never bind it beyond loopback.** `./start.sh` binds `127.0.0.1` (backend `:8000`, Vite
+  `:5173`); do not change `--host` to `0.0.0.0` or a LAN address, and do not put it behind a
+  reverse proxy, a tunnel or a port forward. The `Host` allowlist below is the only thing standing
+  in the way of remote use, and it is not authentication.
+- **Every local process is trusted.** There is no login, session or token, and none is planned:
+  any process that can open a connection to `127.0.0.1:8000` gets the whole API. That includes
+  other programs you run, other user accounts on the same machine and containers that share the
+  host network. Such a process can read messages and open live streams on every saved cluster;
+  publish, create and delete consumer groups and reset offsets on every cluster that is not
+  `read_only`; run a connection test with a saved cluster's stored SASL password; and add, edit or
+  delete clusters. The `Origin` check below stops other *web pages* in your browser; it does not
+  stop a local program, which simply sends no `Origin` header.
+- **`read_only` and the typed confirmations guard against mistakes, not against other
+  processes.** The confirmations only ask for a name the caller already knows, so a local program
+  can also make a read-only cluster writable through the API. Still mark clusters you must not
+  change by accident `read_only: true` (production envs default to it, see
+  [Write protection](#write-protection)).
+- **If kafka-web is ever served to other people,** it first needs real authentication (OIDC or
+  sessions), a per-user owner on each cluster and its keyring entries, and a configurable
+  allowed-host list. That would be a new design, not a setting.
+
 ### Security behaviour
 
 - Only `127.0.0.1` and `localhost` are accepted as the `Host` header (TrustedHost), and every
-  state-changing request (POST/PUT/DELETE) and the live-stream WebSocket must come from a same-origin
-  page (`Origin` matches the `Host`). Together this defends against DNS rebinding and cross-site
+  state-changing request (POST/PUT/DELETE/PATCH) and the live-stream WebSocket must come from a
+  same-origin page when it sends an `Origin` (`Origin` matches the `Host`); a request without an
+  `Origin`, such as `curl`, passes. Together this defends against DNS rebinding and cross-site
   requests from other web pages in your browser. There is no login: anyone who can reach
-  `127.0.0.1:8000` as you can use your clusters.
+  `127.0.0.1:8000` can use your clusters (see [Trust model](#trust-model-local-use-only)).
 - Other web pages cannot frame the UI: every backend response sends `X-Frame-Options: DENY` and
   `Content-Security-Policy: frame-ancestors 'none'`, which stops clickjacking of one-click actions
   such as connect and disconnect. This protects prod mode (`./start.sh prod`) only; in dev mode the
