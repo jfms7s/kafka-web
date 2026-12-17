@@ -24,7 +24,7 @@
     "react-router": "^7.18.4"
   },
   "devDependencies": {
-    "@eslint/js": "^9.25.0",
+    "@eslint/js": "^10.0.1",
     "@stylistic/eslint-plugin": "6.0.2",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/jest-dom": "^6.9.1",
