@@ -163,6 +163,36 @@ class OffsetListView(BaseModel):
     offsets: list[OffsetView]
 
 
+class LagErrorView(BaseModel):
+    code: str
+    message: str
+
+
+class TopicLagView(BaseModel):
+    topic: str
+    partitions: int
+    lag: int | None
+    unknown_partitions: int
+
+
+class GroupLagView(BaseModel):
+    group_id: str
+    state: str
+    members: int | None
+    total_lag: int | None
+    unknown_partitions: int
+    error: LagErrorView | None
+    topics: list[TopicLagView]
+
+
+class LagOverviewView(BaseModel):
+    captured_at: datetime
+    total_groups: int
+    included_groups: int
+    truncated: bool
+    groups: list[GroupLagView]
+
+
 class CreateGroupRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

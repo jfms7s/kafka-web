@@ -27,6 +27,7 @@ from kafka_web.services.groups import (
     reset_offsets,
     resolve_targets,
 )
+from kafka_web.services.lag import MAX_IN_FLIGHT, GroupLag, TopicLag, lag_overview
 from tests.fakes import (
     FakeClock,
     FakeGroupAdmin,
@@ -925,3 +926,182 @@ def test_other_failures_are_not_retried() -> None:
     with pytest.raises(Forbidden):
         describe_group(admin, "g")
     assert admin.describe_calls == 1
+
+
+# --- cluster-wide lag overview ----------------------------------------------------------------
+
+
+def overview_admin(**extra: Any) -> FakeGroupAdmin:
+    """billing and audit read orders and payments; idle commits nothing."""
+    return FakeGroupAdmin(
+        listings=[
+            group_listing("billing", "STABLE", "CONSUMER"),
+            group_listing("audit", "STABLE", "CONSUMER"),
+            group_listing("idle", "EMPTY", "CLASSIC"),
+        ],
+        descriptions={
+            "billing": group_description(
+                "billing", "STABLE", members=[member("m1", "c", "/h", [("orders", 0)])]
+            ),
+            "audit": group_description("audit", "STABLE"),
+            "idle": group_description("idle"),
+        },
+        committed={
+            "billing": {("orders", 0): 3, ("orders", 1): 8, ("payments", 0): 0},
+            "audit": {("orders", 0): 10},
+        },
+        latest={("orders", 0): 10, ("orders", 1): 6, ("payments", 0): 4},
+        **extra,
+    )
+
+
+def test_overview_batches_one_describe_and_one_list_offsets() -> None:
+    admin = overview_admin()
+
+    result = lag_overview(admin)
+
+    assert admin.describe_calls == 1
+    assert admin.list_offsets_calls == 1
+    assert sorted(admin.spec_calls) == [
+        ("orders", 0, "LatestSpec", None),
+        ("orders", 1, "LatestSpec", None),
+        ("payments", 0, "LatestSpec", None),
+    ]
+    assert (result.total_groups, result.included_groups, result.truncated) == (3, 3, False)
+    by_id = {g.group_id: g for g in result.groups}
+    assert [g.group_id for g in result.groups] == ["audit", "billing", "idle"]
+    billing = by_id["billing"]
+    assert billing.state == "stable"
+    assert billing.members == 1
+    assert billing.total_lag == 7 + 4  # orders/1 is ahead of the end: clamped to 0
+    assert billing.topics == [TopicLag("orders", 2, 7, 0), TopicLag("payments", 1, 4, 0)]
+    assert by_id["audit"].total_lag == 0
+    assert by_id["audit"].members == 0
+
+
+def test_overview_captured_at_is_the_wall_clock_after_the_end_offsets() -> None:
+    from datetime import UTC, datetime
+
+    moment = datetime(2026, 12, 7, 10, 15, 2, tzinfo=UTC)
+
+    assert lag_overview(overview_admin(), wall_clock=lambda: moment).captured_at == moment
+
+
+def test_overview_empty_group_has_null_total_and_no_topics() -> None:
+    idle = next(g for g in lag_overview(overview_admin()).groups if g.group_id == "idle")
+
+    assert idle == GroupLag("idle", "empty", 0, None, 0, None, [], [])
+
+
+def test_overview_failing_group_carries_error_while_others_complete() -> None:
+    admin = overview_admin()
+    admin.committed_errors["audit"] = kafka_exc(KafkaError.GROUP_AUTHORIZATION_FAILED, "denied")
+
+    by_id = {g.group_id: g for g in lag_overview(admin).groups}
+
+    assert by_id["audit"].error is not None
+    assert by_id["audit"].error.code == "authorization_failed"
+    assert (by_id["audit"].total_lag, by_id["audit"].topics) == (None, [])
+    assert by_id["billing"].error is None
+    assert by_id["billing"].total_lag == 11
+
+
+def test_overview_retries_a_group_whose_coordinator_is_moving() -> None:
+    admin = overview_admin()
+    admin.list_offset_failures.append(kafka_exc(KafkaError.NOT_COORDINATOR))
+
+    by_id = {g.group_id: g for g in lag_overview(admin).groups}
+
+    assert all(g.error is None for g in by_id.values())
+    assert by_id["billing"].total_lag == 11
+
+
+def test_overview_deleted_topic_partitions_are_unknown() -> None:
+    admin = overview_admin()
+    admin.list_offsets_errors[("payments", 0)] = kafka_exc(KafkaError.UNKNOWN_TOPIC_OR_PART)
+    del admin.latest[("orders", 1)]  # the broker answers -1: no end offset
+
+    billing = next(g for g in lag_overview(admin).groups if g.group_id == "billing")
+
+    assert billing.total_lag == 7
+    assert billing.unknown_partitions == 2
+    assert billing.topics == [TopicLag("orders", 2, 7, 1), TopicLag("payments", 1, None, 1)]
+
+
+def test_overview_failed_describe_leaves_members_unknown() -> None:
+    admin = overview_admin()
+    admin.descriptions["billing"] = kafka_exc(KafkaError.GROUP_AUTHORIZATION_FAILED)
+
+    by_id = {g.group_id: g for g in lag_overview(admin).groups}
+
+    assert by_id["billing"].members is None
+    assert by_id["billing"].total_lag == 11
+
+
+def many_groups(count: int) -> FakeGroupAdmin:
+    ids = [f"g{i:04d}" for i in range(count)]
+    return FakeGroupAdmin(
+        listings=[group_listing(g) for g in ids],
+        descriptions={g: group_description(g) for g in ids},
+        committed={g: {("t", 0): 1} for g in ids},
+        latest={("t", 0): 5},
+    )
+
+
+def test_overview_caps_at_500_groups_by_sorted_id() -> None:
+    admin = many_groups(501)
+
+    result = lag_overview(admin)
+
+    assert (result.total_groups, result.included_groups, result.truncated) == (501, 500, True)
+    assert [g.group_id for g in result.groups] == [f"g{i:04d}" for i in range(500)]
+    assert admin.describe_calls == 1
+
+
+def test_overview_refuses_over_the_cap_when_asked() -> None:
+    admin = many_groups(3)
+
+    with pytest.raises(ValidationFailed) as error:
+        lag_overview(admin, max_groups=2, refuse_over_cap=True)
+
+    assert (error.value.code, error.value.field) == ("too_many_groups", "filter")
+    assert admin.describe_calls == 0
+
+
+def test_overview_filter_applies_before_the_cap() -> None:
+    result = lag_overview(many_groups(30), "g002", max_groups=5)
+
+    assert (result.total_groups, result.truncated) == (10, True)
+    assert [g.group_id for g in result.groups][:2] == ["g0020", "g0021"]
+
+
+def test_overview_never_has_more_than_20_offset_requests_in_flight() -> None:
+    admin = many_groups(100)
+    admin.offsets_delay = 0.005
+
+    result = lag_overview(admin)
+
+    assert all(g.error is None and g.total_lag == 4 for g in result.groups)
+    assert 1 < admin.max_in_flight <= MAX_IN_FLIGHT
+
+
+def test_overview_marks_groups_still_pending_at_the_deadline_as_timed_out() -> None:
+    admin = many_groups(25)
+    clock = FakeClock()
+    original = admin.list_consumer_group_offsets
+    issued: list[str] = []
+
+    def issue(requests: list, **kwargs: Any):
+        issued.extend(r.group_id for r in requests)
+        if len(issued) == MAX_IN_FLIGHT:
+            clock.now += 31  # past the 30 s deadline once the first wave is out
+        return original(requests, **kwargs)
+
+    admin.list_consumer_group_offsets = issue  # type: ignore[method-assign]
+
+    result = lag_overview(admin, clock=clock)
+
+    done, pending = result.groups[:MAX_IN_FLIGHT], result.groups[MAX_IN_FLIGHT:]
+    assert all(g.error is None and g.total_lag == 4 for g in done)
+    assert [g.error.code for g in pending if g.error] == ["kafka_timeout"] * 5
+    assert all(g.total_lag is None for g in pending)
