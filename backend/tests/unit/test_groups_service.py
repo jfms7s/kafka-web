@@ -1,3 +1,4 @@
+from concurrent.futures import Future
 from itertools import pairwise
 from types import SimpleNamespace
 from typing import Any
@@ -1105,3 +1106,76 @@ def test_overview_marks_groups_still_pending_at_the_deadline_as_timed_out() -> N
     assert all(g.error is None and g.total_lag == 4 for g in done)
     assert [g.error.code for g in pending if g.error] == ["kafka_timeout"] * 5
     assert all(g.total_lag is None for g in pending)
+
+
+def test_overview_partition_level_commit_error_fails_only_that_group() -> None:
+    admin = overview_admin()
+    original = admin.list_consumer_group_offsets
+
+    def with_partition_error(requests: list, **kwargs: Any):
+        out = original(requests, **kwargs)
+        for group_id, future in out.items():
+            if group_id == "audit":
+                for tp in future.result().topic_partitions:
+                    tp.error = KafkaError(KafkaError.GROUP_AUTHORIZATION_FAILED)
+        return out
+
+    admin.list_consumer_group_offsets = with_partition_error  # type: ignore[method-assign]
+
+    by_id = {g.group_id: g for g in lag_overview(admin).groups}
+
+    assert by_id["audit"].error is not None
+    assert by_id["audit"].total_lag is None
+    assert by_id["billing"].total_lag == 11
+
+
+def test_overview_request_that_cannot_be_sent_is_that_groups_error() -> None:
+    admin = overview_admin()
+
+    def refuse(requests: list, **kwargs: Any):
+        raise kafka_exc(KafkaError.GROUP_AUTHORIZATION_FAILED, "denied")
+
+    admin.list_consumer_group_offsets = refuse  # type: ignore[method-assign]
+
+    result = lag_overview(admin)
+
+    assert [g.error.code for g in result.groups if g.error] == ["authorization_failed"] * 3
+    assert all(g.total_lag is None for g in result.groups)
+
+
+def test_overview_cancels_requests_still_in_flight_at_the_deadline() -> None:
+    admin = many_groups(3)
+    clock = FakeClock()
+    original = admin.list_consumer_group_offsets
+    stuck: list[Future] = []
+
+    def issue(requests: list, **kwargs: Any):
+        out = original(requests, **kwargs)
+        if out.keys() != {"g0000"}:  # g0000 answers; the others never do
+            future: Future = Future()
+            stuck.append(future)
+            out = {group_id: future for group_id in out}
+        clock.now += 31  # the deadline passes while the requests are outstanding
+        return out
+
+    admin.list_consumer_group_offsets = issue  # type: ignore[method-assign]
+
+    result = lag_overview(admin, clock=clock)
+
+    assert [g.group_id for g in result.groups if g.error] == ["g0001", "g0002"]
+    assert all(g.error.code == "kafka_timeout" for g in result.groups if g.error)
+    assert all(future.cancelled() for future in stuck)
+
+
+def test_overview_failed_describe_call_leaves_every_member_count_unknown() -> None:
+    admin = overview_admin()
+
+    def refuse(group_ids: list[str], **kwargs: Any):
+        raise kafka_exc(KafkaError.GROUP_AUTHORIZATION_FAILED)
+
+    admin.describe_consumer_groups = refuse  # type: ignore[method-assign]
+
+    result = lag_overview(admin)
+
+    assert [g.members for g in result.groups] == [None, None, None]
+    assert next(g for g in result.groups if g.group_id == "billing").total_lag == 11

@@ -81,6 +81,14 @@ const ids = () =>
 
 const posts = () => fetchMock.mock.calls.map(([r]) => r).filter((r) => r.method === 'POST')
 
+async function submitNewGroup(user: ReturnType<typeof userEvent.setup>, groupId: string) {
+  await screen.findByRole('link', { name: 'billing' })
+  await user.click(screen.getByRole('button', { name: 'Create group' }))
+  await user.type(screen.getByRole('textbox', { name: 'Group id' }), groupId)
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Topic' }), 'orders')
+  await user.click(screen.getByRole('button', { name: 'Create' }))
+}
+
 afterEach(() => vi.unstubAllGlobals())
 
 describe('ConsumerGroups list', () => {
@@ -191,12 +199,7 @@ describe('ConsumerGroups create', () => {
           { status: 422 },
         ),
     })
-    await screen.findByRole('link', { name: 'billing' })
-    await user.click(screen.getByRole('button', { name: 'Create group' }))
-    await user.type(screen.getByRole('textbox', { name: 'Group id' }), 'fresh')
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Topic' }), 'orders')
-
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await submitNewGroup(user, 'fresh')
 
     const input = screen.getByRole('textbox', { name: 'Group id' })
     await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'))
@@ -212,12 +215,7 @@ describe('ConsumerGroups create', () => {
           { status: 422 },
         ),
     })
-    await screen.findByRole('link', { name: 'billing' })
-    await user.click(screen.getByRole('button', { name: 'Create group' }))
-    await user.type(screen.getByRole('textbox', { name: 'Group id' }), 'fresh')
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Topic' }), 'orders')
-
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await submitNewGroup(user, 'fresh')
 
     expect(await screen.findByRole('alert')).toHaveTextContent('start: invalid value')
     expect(screen.getByRole('textbox', { name: 'Group id' })).not.toHaveAttribute('aria-invalid')
@@ -257,6 +255,30 @@ describe('ConsumerGroups lag', () => {
     const sent = fetchMock.mock.calls.map(([r]) => new URL(r.url)).find((u) => u.pathname.endsWith('/lag'))
     expect(sent?.searchParams.get('filter')).toBe('audit')
     expect(screen.getByText(/Lag at \d\d:\d\d:\d\d/)).toBeInTheDocument()
+  })
+
+  it('refreshes lag with the same filter instead of reloading the page state', async () => {
+    const user = setup()
+    await screen.findByRole('link', { name: 'billing' })
+    await user.click(screen.getByRole('button', { name: 'Load lag' }))
+    await user.click(await screen.findByRole('button', { name: 'Refresh lag' }))
+
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.filter(([r]) => new URL(r.url).pathname.endsWith('/lag'))).toHaveLength(2),
+    )
+  })
+
+  it('refreshes the group list from the Refresh button', async () => {
+    const user = setup()
+    await screen.findByRole('link', { name: 'billing' })
+
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.filter(([r]) => new URL(r.url).pathname === '/api/clusters/dev/groups'),
+      ).toHaveLength(2),
+    )
   })
 
   it('sorts by lag, descending first, with unknown lag always last', async () => {

@@ -26,43 +26,11 @@ export function ConsumerGroups() {
   const guard = useWriteGuard(cluster, 'This cluster is read-only, so groups cannot be created.')
   const [filter, setFilter] = useState('')
   const [creating, setCreating] = useState(false)
-  // The filter text sent with the last Load lag click; null until the first click.
-  const [lagFilter, setLagFilter] = useState<string | null>(null)
-  const [downloading, setDownloading] = useState(false)
-  const toast = useToast()
-  const lag = useLagOverview(cluster, lagFilter ?? '', lagFilter !== null)
-  const [descending, setDescending] = useState(true)
+  const lagView = useLagView(cluster, filter)
 
   const needle = filter.trim().toLowerCase()
   const visible = groups?.filter((g) => g.group_id.toLowerCase().includes(needle))
-
-  const lagByGroup = new Map(lag.data?.groups.map((g) => [g.group_id, g]))
-  const rows = visible && lag.data ? sortByLag(visible, lagByGroup, descending) : visible
-
-  const loadLag = () => {
-    const sent = filter.trim()
-    if (sent === lagFilter) void lag.refetch()
-    else setLagFilter(sent)
-  }
-
-  const download = async () => {
-    setDownloading(true)
-    try {
-      const { blob, filename } = await fetchOffsetsCsv(cluster, filter.trim())
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = filename
-      document.body.append(link)
-      link.click()
-      link.remove()
-      URL.revokeObjectURL(url)
-    } catch (failure) {
-      toast.error(failure)
-    } finally {
-      setDownloading(false)
-    }
-  }
+  const rows = lagView.sorted(visible)
 
   return (
     <div>
@@ -78,12 +46,7 @@ export function ConsumerGroups() {
           >
             Refresh
           </button>
-          <button type="button" onClick={loadLag} disabled={lag.isFetching} className={BUTTON}>
-            {lag.data ? 'Refresh lag' : 'Load lag'}
-          </button>
-          <button type="button" onClick={() => void download()} disabled={downloading} className={BUTTON}>
-            Download offsets CSV
-          </button>
+          <LagButtons view={lagView} />
         </div>
       </div>
 
@@ -107,23 +70,104 @@ export function ConsumerGroups() {
         noMatch={visible?.length === 0 && needle !== ''}
       />
 
+      <LagStatus lag={lagView.lag} />
+
+      {rows && rows.length > 0 && (
+        <GroupsTable
+          cluster={cluster}
+          groups={rows}
+          lag={lagView.byGroup}
+          descending={lagView.descending}
+          onToggleSort={lagView.toggleSort}
+        />
+      )}
+    </div>
+  )
+}
+
+/** Download the offsets CSV of the groups matching `filter`; failures are toasted. */
+function useOffsetsDownload(cluster: string, filter: string) {
+  const toast = useToast()
+  const [downloading, setDownloading] = useState(false)
+  const download = async () => {
+    setDownloading(true)
+    try {
+      const { blob, filename } = await fetchOffsetsCsv(cluster, filter.trim())
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      document.body.append(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    } catch (failure) {
+      toast.error(failure)
+    } finally {
+      setDownloading(false)
+    }
+  }
+  return { downloading, download }
+}
+
+/** Lag state of the page: the query, its load trigger, the CSV download and the sort order. */
+function useLagView(cluster: string, filter: string) {
+  // The filter text sent with the last Load lag click; null until the first click.
+  const [lagFilter, setLagFilter] = useState<string | null>(null)
+  const [descending, setDescending] = useState(true)
+  const lag = useLagOverview(cluster, lagFilter ?? '', lagFilter !== null)
+  const csv = useOffsetsDownload(cluster, filter)
+  const byGroup = lag.data ? new Map(lag.data.groups.map((g) => [g.group_id, g])) : undefined
+
+  const load = () => {
+    const sent = filter.trim()
+    if (sent === lagFilter) void lag.refetch()
+    else setLagFilter(sent)
+  }
+  const sorted = (visible?: GroupRow[]) =>
+    visible && byGroup ? sortByLag(visible, byGroup, descending) : visible
+
+  return {
+    lag,
+    byGroup,
+    descending,
+    toggleSort: () => setDescending((d) => !d),
+    load,
+    sorted,
+    ...csv,
+  }
+}
+
+type LagView = ReturnType<typeof useLagView>
+
+function LagButtons({ view }: { view: LagView }) {
+  return (
+    <>
+      <button type="button" onClick={view.load} disabled={view.lag.isFetching} className={BUTTON}>
+        {view.lag.data ? 'Refresh lag' : 'Load lag'}
+      </button>
+      <button
+        type="button"
+        onClick={() => void view.download()}
+        disabled={view.downloading}
+        className={BUTTON}
+      >
+        Download offsets CSV
+      </button>
+    </>
+  )
+}
+
+function LagStatus({ lag }: { lag: LagView['lag'] }) {
+  return (
+    <>
       {lag.error && (
         <p role="alert" className="mt-2 text-sm text-red-700">
           Could not load lag: {lag.error.message}
         </p>
       )}
       {lag.data && <LagSummary overview={lag.data} />}
-
-      {rows && rows.length > 0 && (
-        <GroupsTable
-          cluster={cluster}
-          groups={rows}
-          lag={lag.data ? lagByGroup : undefined}
-          descending={descending}
-          onToggleSort={() => setDescending((d) => !d)}
-        />
-      )}
-    </div>
+    </>
   )
 }
 
@@ -227,16 +271,21 @@ function LagCells({ entry }: { entry?: GroupLag }) {
     <>
       <td className="px-3 py-2">{entry?.members ?? '—'}</td>
       <td className="px-3 py-2">
-        {entry?.error ? (
-          <span title={entry.error.message} className="font-semibold text-red-700">
-            !
-          </span>
-        ) : (
-          (entry?.total_lag?.toLocaleString('en-US') ?? '—')
-        )}
+        <LagValue entry={entry} />
       </td>
     </>
   )
+}
+
+function LagValue({ entry }: { entry?: GroupLag }) {
+  if (entry?.error) {
+    return (
+      <span title={entry.error.message} className="font-semibold text-red-700">
+        !
+      </span>
+    )
+  }
+  return <>{entry?.total_lag?.toLocaleString('en-US') ?? '—'}</>
 }
 
 /** The API field names the create form shows an error under; others are toasted. */

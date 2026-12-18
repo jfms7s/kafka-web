@@ -95,48 +95,70 @@ def _request_committed(admin: AdminClient, group_id: str, timeout: float) -> Fut
     )
 
 
+@dataclass
+class _Fetch:
+    """Mutable state of one `_fetch_committed` run."""
+
+    queue: list[str]
+    attempts: dict[str, int]
+    in_flight: dict[Future[Any], str] = field(default_factory=dict)
+    committed: dict[str, dict[tuple[str, int], int]] = field(default_factory=dict)
+    errors: dict[str, LagError] = field(default_factory=dict)
+
+
+def _launch(admin: AdminClient, state: _Fetch, left: float) -> None:
+    """Start queued requests until `MAX_IN_FLIGHT` are outstanding."""
+    while state.queue and len(state.in_flight) < MAX_IN_FLIGHT:
+        group_id = state.queue.pop(0)
+        state.attempts[group_id] += 1
+        try:
+            future = _request_committed(admin, group_id, min(ADMIN_CALL_S, left))
+        except AppError as exc:
+            state.errors[group_id] = LagError(exc.code, exc.message)
+            continue
+        state.in_flight[future] = group_id
+
+
+def _settle(state: _Fetch, future: Future[Any]) -> None:
+    """Record one finished request; a moving coordinator is retried up to `FLUX_RETRIES` times."""
+    group_id = state.in_flight.pop(future)
+    try:
+        state.committed[group_id] = _committed_of(future)
+    except Exception as exc:
+        error = kafka_error_of(exc)
+        flux = error is not None and error.code() in _COORDINATOR_FLUX_CODES
+        if flux and state.attempts[group_id] <= FLUX_RETRIES:
+            state.queue.append(group_id)
+        else:
+            state.errors[group_id] = _lag_error(exc)
+
+
+def _abandon(state: _Fetch) -> None:
+    """Out of time: whatever is still queued or in flight times out and is cancelled."""
+    timed_out = LagError(KafkaTimeout.code, "The Kafka operation timed out")
+    for group_id in [*state.queue, *state.in_flight.values()]:
+        state.errors[group_id] = timed_out
+    for future in state.in_flight:
+        future.cancel()
+
+
 def _fetch_committed(
     admin: AdminClient, group_ids: list[str], clock: Callable[[], float], deadline: float
 ) -> tuple[dict[str, dict[tuple[str, int], int]], dict[str, LagError]]:
     """Committed offsets per group, with at most `MAX_IN_FLIGHT` requests outstanding."""
-    queue = list(group_ids)
-    attempts = dict.fromkeys(group_ids, 0)
-    in_flight: dict[Future[Any], str] = {}
-    committed: dict[str, dict[tuple[str, int], int]] = {}
-    errors: dict[str, LagError] = {}
-    while queue or in_flight:
+    state = _Fetch(list(group_ids), dict.fromkeys(group_ids, 0))
+    while state.queue or state.in_flight:
         left = deadline - clock()
         if left <= 0:
             break
-        while queue and len(in_flight) < MAX_IN_FLIGHT:
-            group_id = queue.pop(0)
-            attempts[group_id] += 1
-            try:
-                future = _request_committed(admin, group_id, min(ADMIN_CALL_S, left))
-            except AppError as exc:
-                errors[group_id] = LagError(exc.code, exc.message)
-                continue
-            in_flight[future] = group_id
-        if not in_flight:
+        _launch(admin, state, left)
+        if not state.in_flight:
             continue
-        done, _ = wait(in_flight, timeout=left, return_when=FIRST_COMPLETED)
+        done, _ = wait(state.in_flight, timeout=left, return_when=FIRST_COMPLETED)
         for future in done:
-            group_id = in_flight.pop(future)
-            try:
-                committed[group_id] = _committed_of(future)
-            except Exception as exc:
-                error = kafka_error_of(exc)
-                flux = error is not None and error.code() in _COORDINATOR_FLUX_CODES
-                if flux and attempts[group_id] <= FLUX_RETRIES:
-                    queue.append(group_id)
-                else:
-                    errors[group_id] = _lag_error(exc)
-    timed_out = LagError(KafkaTimeout.code, "The Kafka operation timed out")
-    for group_id in [*queue, *in_flight.values()]:
-        errors[group_id] = timed_out
-    for future in in_flight:
-        future.cancel()
-    return committed, errors
+            _settle(state, future)
+    _abandon(state)
+    return state.committed, state.errors
 
 
 def _member_counts(

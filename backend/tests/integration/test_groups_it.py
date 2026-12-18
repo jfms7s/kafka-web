@@ -223,6 +223,21 @@ def test_reset_and_create_on_an_unknown_topic_are_404(
     assert create(api, cluster, f"{group_id}-b", "no-such-topic").status_code == 404
 
 
+def assert_reset_and_delete_refused(
+    api: TestClient, cluster: str, topic: str, group_id: str
+) -> None:
+    """A group with a live member answers a reset and a delete with 409 group_not_empty."""
+    blocked_reset = reset(api, cluster, group_id, topic, "latest")
+    blocked_delete = api.delete(
+        f"/api/clusters/{cluster}/groups/{group_id}", params={"confirm": group_id}
+    )
+
+    assert blocked_reset.status_code == 409
+    assert blocked_reset.json()["code"] == "group_not_empty"
+    assert blocked_delete.status_code == 409
+    assert blocked_delete.json()["code"] == "group_not_empty"
+
+
 def test_active_group_refuses_reset_and_delete_until_stopped(
     api: TestClient,
     cluster: str,
@@ -235,15 +250,7 @@ def test_active_group_refuses_reset_and_delete_until_stopped(
     assert len(stable["members"]) == 1
     assert stable["members"][0]["assignments"] == [{"topic": topic, "partition": 0}]
 
-    blocked_reset = reset(api, cluster, group_id, topic, "latest")
-    blocked_delete = api.delete(
-        f"/api/clusters/{cluster}/groups/{group_id}", params={"confirm": group_id}
-    )
-
-    assert blocked_reset.status_code == 409
-    assert blocked_reset.json()["code"] == "group_not_empty"
-    assert blocked_delete.status_code == 409
-    assert blocked_delete.json()["code"] == "group_not_empty"
+    assert_reset_and_delete_refused(api, cluster, topic, group_id)
 
     member.stop()
     wait_for_state(api, cluster, group_id, "empty")
@@ -273,15 +280,7 @@ def test_consumer_protocol_group_refuses_reset_and_delete_until_stopped(
     assert stable["members"][0]["assignments"] == [{"topic": topic, "partition": 0}]
     assert [(g["group_id"], g["type"]) for g in listed["groups"]] == [(group_id, "consumer")]
 
-    blocked_reset = reset(api, cluster, group_id, topic, "latest")
-    blocked_delete = api.delete(
-        f"/api/clusters/{cluster}/groups/{group_id}", params={"confirm": group_id}
-    )
-
-    assert blocked_reset.status_code == 409
-    assert blocked_reset.json()["code"] == "group_not_empty"
-    assert blocked_delete.status_code == 409
-    assert blocked_delete.json()["code"] == "group_not_empty"
+    assert_reset_and_delete_refused(api, cluster, topic, group_id)
 
     member.stop()
     wait_for_state(api, cluster, group_id, "empty")
