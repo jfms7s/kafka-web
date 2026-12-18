@@ -1,92 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, within } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Schema } from '../test/api'
 import { mockVirtualLayout } from '../test/layout'
+import { message, topicConfig } from '../test/topic'
+import { MockWebSocket, socket } from '../test/websocket'
 import { SearchTab } from './SearchTab'
 
-/** A WebSocket stand-in the test drives by hand: `open()`, `frame(...)`, `serverClose(...)`. */
-class MockWebSocket {
-  static readonly CONNECTING = 0
-  static readonly OPEN = 1
-  static readonly CLOSING = 2
-  static readonly CLOSED = 3
-  static instances: MockWebSocket[] = []
-
-  readyState = MockWebSocket.CONNECTING
-  sent: string[] = []
-  closedWith: (number | undefined)[] = []
-  onopen: ((event: Event) => void) | null = null
-  onmessage: ((event: MessageEvent) => void) | null = null
-  onclose: ((event: CloseEvent) => void) | null = null
-  onerror: ((event: Event) => void) | null = null
-
-  readonly url: string
-
-  constructor(url: string) {
-    this.url = url
-    MockWebSocket.instances.push(this)
-  }
-
-  send(data: string) {
-    if (this.readyState !== MockWebSocket.OPEN) throw new Error('send on a socket that is not open')
-    this.sent.push(data)
-  }
-
-  close(code?: number) {
-    this.closedWith.push(code)
-    this.readyState = MockWebSocket.CLOSED
-  }
-
-  open() {
-    act(() => {
-      this.readyState = MockWebSocket.OPEN
-      this.onopen?.(new Event('open'))
-    })
-  }
-
-  frame(data: unknown) {
-    act(() => this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(data) })))
-  }
-
-  serverClose(code: number) {
-    act(() => {
-      this.readyState = MockWebSocket.CLOSED
-      this.onclose?.(new CloseEvent('close', { code }))
-    })
-  }
-}
-
-const config = {
-  name: 'orders',
-  replication_factor: 1,
-  partitions: [
-    { id: 0, leader: 1, replicas: [1], isr: [1] },
-    { id: 1, leader: 1, replicas: [1], isr: [1] },
-  ],
-  entries: [],
-} satisfies Schema<'TopicConfigView'>
-
-const text = (data: string) => ({ encoding: 'utf-8', data, is_json: false }) satisfies Schema<'DecodedView'>
-const message = (offset: number) => ({
-  partition: 0,
-  offset,
-  timestamp: 1_700_000_000_000 + offset,
-  timestamp_type: 'create',
-  key: text(`key-${offset}`),
-  value: text(`value-${offset}`),
-  headers: [],
-}) satisfies Schema<'MessageView'>
-
-const socket = () => {
-  const last = MockWebSocket.instances.at(-1)
-  if (!last) throw new Error('no WebSocket was opened')
-  return last
-}
-
 function setup() {
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json(config)))
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(topicConfig)))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const view = render(
     <QueryClientProvider client={client}>
@@ -271,5 +193,53 @@ describe('SearchTab', () => {
 
     expect(socket().sent.at(-1)).toBe('stop')
     expect(socket().closedWith).toEqual([1000])
+  })
+
+  it('sends the typed scan and time limits', async () => {
+    const { user } = setup()
+    await user.type(screen.getByLabelText('Needle'), 'boom')
+    await user.click(screen.getByText('Limits'))
+    await user.clear(screen.getByLabelText('Max scanned'))
+    await user.type(screen.getByLabelText('Max scanned'), '5000')
+    await user.clear(screen.getByLabelText('Max seconds'))
+    await user.type(screen.getByLabelText('Max seconds'), '30')
+    await user.click(searchButton())
+    socket().open()
+
+    expect(JSON.parse(socket().sent[0])).toMatchObject({ max_scanned: 5000, max_seconds: 30 })
+  })
+
+  it('says so when the cluster changed under the search', async () => {
+    const { user } = setup()
+    await run(user)
+
+    socket().frame({ type: 'closed', reason: 'cluster_changed' })
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'The search stopped: the cluster was edited, deleted or disconnected.',
+    )
+    expect(searchButton()).toBeEnabled()
+  })
+
+  it('reports a connection that closed without an end frame', async () => {
+    const { user } = setup()
+    await run(user)
+
+    socket().serverClose(1006)
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'The search connection closed unexpectedly (code 1006).',
+    )
+    expect(searchButton()).toBeEnabled()
+  })
+
+  it('stops quietly when the server closes the connection normally', async () => {
+    const { user } = setup()
+    await run(user)
+
+    socket().serverClose(1000)
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(searchButton()).toBeEnabled()
   })
 })

@@ -19,16 +19,24 @@ import json
 import logging
 import queue
 import threading
-from dataclasses import dataclass
-from typing import Any
 
 from confluent_kafka import Message
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from kafka_web.api.deps import get_registry
 from kafka_web.api.schemas.search import SearchRequest
 from kafka_web.api.security import request_is_same_origin
+from kafka_web.api.ws_end import (
+    CLIENT_GONE,
+    CLOSE_ERROR,
+    CLOSE_NORMAL,
+    CLOSE_POLICY,
+    CLUSTER_CHANGED,
+    End,
+    error_end,
+    finish,
+)
 from kafka_web.errors import (
     AppError,
     BrokerError,
@@ -59,31 +67,9 @@ BATCH_SIZE = 50  # most matches turned into frames per loop turn
 # consumer and thread scheduling.
 JOIN_TIMEOUT_S = max(POLL_SLICE_S, SETUP_SLICE_S) + 2.0
 
-_CLOSE_NORMAL = status.WS_1000_NORMAL_CLOSURE
-_CLOSE_GOING_AWAY = status.WS_1001_GOING_AWAY
-_CLOSE_POLICY = status.WS_1008_POLICY_VIOLATION
-_CLOSE_ERROR = status.WS_1011_INTERNAL_ERROR
-
-
-@dataclass(frozen=True)
-class _End:
-    """How a search ends: an optional last frame, then an optional close code (None: the client
-    is already gone)."""
-
-    frame: dict[str, Any] | None = None
-    code: int | None = None
-
-
-_CLIENT_GONE = _End()
-_CLUSTER_CHANGED = _End({"type": "closed", "reason": "cluster_changed"}, _CLOSE_GOING_AWAY)
-
 
 class _ClientGone(Exception):
     """The client disconnected before sending its request."""
-
-
-def _error_end(exc: AppError, code: int) -> _End:
-    return _End({"type": "error", **exc.to_body()}, code)
 
 
 async def _read_request(ws: WebSocket) -> tuple[SearchRequest, Predicate]:
@@ -129,7 +115,7 @@ async def search(ws: WebSocket, name: str, topic: str) -> None:
     # The HTTP Origin middleware does not see WebSockets, and browsers let any page open one:
     # refuse another origin's page before accepting (the handshake then fails with 403).
     if not request_is_same_origin(ws.scope):
-        await ws.close(code=_CLOSE_POLICY)
+        await ws.close(code=CLOSE_POLICY)
         return
     await ws.accept()
     registry = get_registry(ws)
@@ -142,7 +128,7 @@ async def search(ws: WebSocket, name: str, topic: str) -> None:
     except _ClientGone:
         return
     except AppError as exc:
-        await _finish(ws, _error_end(exc, _CLOSE_POLICY))
+        await finish(ws, error_end(exc, CLOSE_POLICY))
         return
     # No await between the check above and the increment: the slot is taken atomically.
     ws.app.state.active_searches += 1
@@ -151,7 +137,7 @@ async def search(ws: WebSocket, name: str, topic: str) -> None:
         try:
             connection = await asyncio.to_thread(registry.get, name)
         except AppError as exc:
-            await _finish(ws, _error_end(exc, _CLOSE_POLICY if exc.status < 500 else _CLOSE_ERROR))
+            await finish(ws, error_end(exc, CLOSE_POLICY if exc.status < 500 else CLOSE_ERROR))
             return
         worker = SearchWorker(
             connection.client_config,
@@ -166,19 +152,17 @@ async def search(ws: WebSocket, name: str, topic: str) -> None:
         end = await _run(ws, registry, name, worker)
     finally:
         ws.app.state.active_searches -= 1
-    await _finish(ws, end)
+    await finish(ws, end)
 
 
-async def _run(
-    ws: WebSocket, registry: ConnectionRegistry, name: str, worker: SearchWorker
-) -> _End:
+async def _run(ws: WebSocket, registry: ConnectionRegistry, name: str, worker: SearchWorker) -> End:
     """Run the worker until it ends; always stops, joins and unregisters it before returning, so
     the final frame/close reaches the client after the cleanup."""
     stop = worker.stop_event
     registry.register_stream(name, stop)  # sets `stop` at once if the connection was closed
     try:
         if stop.is_set():
-            return _CLUSTER_CHANGED
+            return CLUSTER_CHANGED
         worker.start()
         return await _pump(ws, worker, stop)
     finally:
@@ -224,7 +208,7 @@ def _progress_frame(worker: SearchWorker) -> str:
     )
 
 
-async def _pump(ws: WebSocket, worker: SearchWorker, stop: threading.Event) -> _End:
+async def _pump(ws: WebSocket, worker: SearchWorker, stop: threading.Event) -> End:
     receiver = asyncio.create_task(_receive(ws, stop))
     loop = asyncio.get_running_loop()
     last_progress = loop.time()
@@ -244,26 +228,26 @@ async def _pump(ws: WebSocket, worker: SearchWorker, stop: threading.Event) -> _
         return _final(worker, receiver)
     except WebSocketDisconnect:
         stop.set()
-        return _CLIENT_GONE
+        return CLIENT_GONE
     finally:
         receiver.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await receiver
 
 
-def _final(worker: SearchWorker, receiver: "asyncio.Task[str]") -> _End:
+def _final(worker: SearchWorker, receiver: "asyncio.Task[str]") -> End:
     """The last frame once the worker is dead and its matches are sent."""
     if worker.error is not None:
-        return _error_end(worker.error, _CLOSE_ERROR)
+        return error_end(worker.error, CLOSE_ERROR)
     reason = worker.reason
     if reason is None:
-        return _error_end(BrokerError("The search ended unexpectedly"), _CLOSE_ERROR)
+        return error_end(BrokerError("The search ended unexpectedly"), CLOSE_ERROR)
     client = receiver.result() if receiver.done() else None
     if reason == "cancelled":
         if client == "gone":
-            return _CLIENT_GONE
+            return CLIENT_GONE
         if client != "stop":  # the registry stopped it: the cluster was edited/deleted
-            return _CLUSTER_CHANGED
+            return CLUSTER_CHANGED
     progress = worker.progress
     end = {
         "type": "end",
@@ -271,7 +255,7 @@ def _final(worker: SearchWorker, receiver: "asyncio.Task[str]") -> _End:
         "scanned": progress.scanned,
         "matched": progress.matched,
     }
-    return _End(end, _CLOSE_NORMAL)
+    return End(end, CLOSE_NORMAL)
 
 
 async def _receive(ws: WebSocket, stop: threading.Event) -> str:
@@ -284,12 +268,3 @@ async def _receive(ws: WebSocket, stop: threading.Event) -> str:
         if message.get("text") == "stop":
             stop.set()
             return "stop"
-
-
-async def _finish(ws: WebSocket, end: _End) -> None:
-    """Send the last frame and close; the client may already be gone, which is fine."""
-    with contextlib.suppress(WebSocketDisconnect, RuntimeError):
-        if end.frame is not None:
-            await ws.send_json(end.frame)
-        if end.code is not None:
-            await ws.close(code=end.code)

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { pushCapped } from '../../lib/ringBuffer'
 import type { components } from '../schema'
 import type { MessageView } from './messages'
+import { release, topicSocketUrl } from './socket'
 
 /** Messages kept in the browser; older ones fall off the front. */
 export const LIVE_BUFFER_SIZE = 5000
@@ -28,22 +29,12 @@ const CLUSTER_CHANGED: LiveError = {
   message: 'The stream stopped: the cluster was edited, deleted or disconnected.',
 }
 
-/** The stream endpoint on this page's own origin (`ws:` or `wss:` to match the page). */
 function streamUrl(cluster: string, topic: string, params: LiveParams): string {
   const query = new URLSearchParams({ start: params.start })
   if (params.offset != null) query.set('offset', String(params.offset))
   if (params.timestamp != null) query.set('timestamp', String(params.timestamp))
   if (params.partition != null) query.set('partition', String(params.partition))
-  const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const path = `/api/clusters/${encodeURIComponent(cluster)}/topics/${encodeURIComponent(topic)}/stream`
-  return `${scheme}//${location.host}${path}?${query}`
-}
-
-/** Ask the server to stop (when it can hear us), then close; no handler of ours fires after. */
-function release(ws: WebSocket) {
-  ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null
-  if (ws.readyState === WebSocket.OPEN) ws.send('stop')
-  if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(1000)
+  return topicSocketUrl(cluster, topic, 'stream', `?${query}`)
 }
 
 interface Options {

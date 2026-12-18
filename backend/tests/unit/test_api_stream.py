@@ -1,8 +1,7 @@
 import asyncio
 import json
 import threading
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -25,26 +24,31 @@ from kafka_web.kafka.registry import ConnectionRegistry
 from kafka_web.services import stream as stream_service
 from kafka_web.services.stream import BoundedDropQueue
 from tests.fakes import ErrorEvent, FakeMessage, Fakes, LiveConsumers, LiveFakeConsumer
+from tests.ws_support import (
+    CLUSTER_CHANGE_IDS,
+    CLUSTER_CHANGES,
+    fakes_for,
+    two_partition_consumers,
+    within,
+    worker_threads,
+)
 
 LOCAL = "http://127.0.0.1:8000"
 # websocket_connect ignores base_url (it defaults to ws://testserver, a Host the app refuses).
 WS = "ws://127.0.0.1:8000"
 URL = f"{WS}/api/clusters/dev/topics/orders/stream"
-DEV = {"name": "dev", "env": "dev", "bootstrap_servers": "b1:9092"}
 # Every stop waits out one poll of the fake consumer: the production 0.5 s would slow each test.
 POLL_S = 0.01
 
 
 @pytest.fixture
 def consumers() -> LiveConsumers:
-    return LiveConsumers(marks={0: (0, 5), 1: (0, 5)})
+    return two_partition_consumers()
 
 
 @pytest.fixture
 def fakes(consumers: LiveConsumers) -> Fakes:
-    fakes = Fakes()
-    fakes.marks = consumers.marks or fakes.marks
-    return fakes
+    return fakes_for(consumers)
 
 
 @pytest.fixture
@@ -60,16 +64,7 @@ def client(
 
 
 def stream_threads() -> list[threading.Thread]:
-    return [t for t in threading.enumerate() if t.name.startswith("kafka-web-stream-")]
-
-
-def within(seconds: float, condition: Callable[[], bool]) -> bool:
-    deadline = time.monotonic() + seconds
-    while not condition():
-        if time.monotonic() > deadline:
-            return False
-        time.sleep(0.01)
-    return True
+    return worker_threads("kafka-web-stream-")
 
 
 def no_stream_threads_within(seconds: float) -> bool:
@@ -242,15 +237,7 @@ def test_join_timeout_covers_the_worst_case_stop() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        lambda c: c.delete("/api/clusters/dev"),
-        lambda c: c.post("/api/clusters/dev/disconnect"),
-        lambda c: c.put("/api/clusters/dev", json={**DEV, "region": "eu"}),
-    ],
-    ids=["delete", "disconnect", "edit"],
-)
+@pytest.mark.parametrize("change", CLUSTER_CHANGES, ids=CLUSTER_CHANGE_IDS)
 def test_stream_stops_when_cluster_deleted(
     client: TestClient, consumers: LiveConsumers, change: Any
 ) -> None:
@@ -554,10 +541,10 @@ def test_the_frames_sent_match_their_schema_models() -> None:
     for model, frame in [
         (
             ErrorFrameView,
-            stream_api._error_end(ValidationFailed("bad", field="offset"), 1008).frame,
+            stream_api.error_end(ValidationFailed("bad", field="offset"), 1008).frame,
         ),
-        (ErrorFrameView, stream_api._error_end(ValidationFailed("bad"), 1008).frame),
-        (ClosedFrameView, stream_api._CLUSTER_CHANGED.frame),
+        (ErrorFrameView, stream_api.error_end(ValidationFailed("bad"), 1008).frame),
+        (ClosedFrameView, stream_api.CLUSTER_CHANGED.frame),
     ]:
         assert frame is not None
         _assert_matches(model, json.loads(json.dumps(frame)))
@@ -610,7 +597,7 @@ def test_pump_a_vanished_client_stops_the_worker_and_ends_quietly() -> None:
 
     end = asyncio.run(stream_api._pump(ws, worker.queue, worker, worker.stop_event))  # type: ignore[arg-type]
 
-    assert end is stream_api._CLIENT_GONE
+    assert end is stream_api.CLIENT_GONE
     assert worker.stop_event.is_set()
 
 
@@ -621,7 +608,7 @@ def test_pump_a_stop_set_by_the_registry_ends_with_cluster_changed() -> None:
 
     end = asyncio.run(stream_api._pump(ws, worker.queue, worker, worker.stop_event))  # type: ignore[arg-type]
 
-    assert end is stream_api._CLUSTER_CHANGED
+    assert end is stream_api.CLUSTER_CHANGED
 
 
 def test_pump_a_dead_worker_without_an_error_ends_with_an_unexpected_end_frame() -> None:
@@ -663,7 +650,7 @@ def test_run_warns_when_the_worker_does_not_stop_in_time(
     with caplog.at_level("WARNING", logger=stream_api.logger.name):
         end = asyncio.run(stream_api._run(_SilentWs(), registry, "dev", worker))  # type: ignore[arg-type]
 
-    assert end is stream_api._CLUSTER_CHANGED
+    assert end is stream_api.CLUSTER_CHANGED
     assert not worker.started
     assert worker.join_timeouts == [0.01]
     assert "did not stop in time" in caplog.text

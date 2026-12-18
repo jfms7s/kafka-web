@@ -1,92 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
-import type { Schema } from '../test/api'
 import { mockVirtualLayout } from '../test/layout'
+import { message, topicConfig } from '../test/topic'
+import { MockWebSocket, socket } from '../test/websocket'
 import { LiveTab } from './LiveTab'
 
-/** A WebSocket stand-in the test drives by hand: `open()`, `frame(...)`, `serverClose(...)`. */
-class MockWebSocket {
-  static readonly CONNECTING = 0
-  static readonly OPEN = 1
-  static readonly CLOSING = 2
-  static readonly CLOSED = 3
-  static instances: MockWebSocket[] = []
-
-  readyState = MockWebSocket.CONNECTING
-  sent: string[] = []
-  closedWith: (number | undefined)[] = []
-  onopen: ((event: Event) => void) | null = null
-  onmessage: ((event: MessageEvent) => void) | null = null
-  onclose: ((event: CloseEvent) => void) | null = null
-  onerror: ((event: Event) => void) | null = null
-
-  readonly url: string
-
-  constructor(url: string) {
-    this.url = url
-    MockWebSocket.instances.push(this)
-  }
-
-  send(data: string) {
-    if (this.readyState !== MockWebSocket.OPEN) throw new Error('send on a socket that is not open')
-    this.sent.push(data)
-  }
-
-  close(code?: number) {
-    this.closedWith.push(code)
-    this.readyState = MockWebSocket.CLOSED
-  }
-
-  open() {
-    act(() => {
-      this.readyState = MockWebSocket.OPEN
-      this.onopen?.(new Event('open'))
-    })
-  }
-
-  frame(data: unknown) {
-    act(() => this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(data) })))
-  }
-
-  serverClose(code: number) {
-    act(() => {
-      this.readyState = MockWebSocket.CLOSED
-      this.onclose?.(new CloseEvent('close', { code }))
-    })
-  }
-}
-
-const config = {
-  name: 'orders',
-  replication_factor: 1,
-  partitions: [
-    { id: 0, leader: 1, replicas: [1], isr: [1] },
-    { id: 1, leader: 1, replicas: [1], isr: [1] },
-  ],
-  entries: [],
-} satisfies Schema<'TopicConfigView'>
-
-const text = (data: string) => ({ encoding: 'utf-8', data, is_json: false }) satisfies Schema<'DecodedView'>
-const message = (offset: number, key = `key-${offset}`) => ({
-  partition: 0,
-  offset,
-  timestamp: 1_700_000_000_000 + offset,
-  timestamp_type: 'create',
-  key: text(key),
-  value: text(`value-${offset}`),
-  headers: [],
-}) satisfies Schema<'MessageView'>
-
-const socket = () => {
-  const last = MockWebSocket.instances.at(-1)
-  if (!last) throw new Error('no WebSocket was opened')
-  return last
-}
-
 function setup(props = { cluster: 'dev', topic: 'orders' }) {
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json(config)))
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(topicConfig)))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const view = render(
     <QueryClientProvider client={client}>

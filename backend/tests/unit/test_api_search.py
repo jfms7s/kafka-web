@@ -1,7 +1,10 @@
+import asyncio
 import json
+import logging
+import queue
 import threading
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -10,16 +13,24 @@ from starlette.websockets import WebSocketDisconnect
 
 from kafka_web.api import search as search_api
 from kafka_web.api.app import create_app
+from kafka_web.api.ws_end import CLIENT_GONE, CLUSTER_CHANGED
 from kafka_web.config.store import ClusterStore
 from kafka_web.kafka.registry import ConnectionRegistry
 from kafka_web.services import search as search_service
 from kafka_web.services.search import FIELD_MAX_BYTES
 from tests.fakes import FakeMessage, Fakes, LiveConsumers, LiveFakeConsumer, eof
+from tests.ws_support import (
+    CLUSTER_CHANGE_IDS,
+    CLUSTER_CHANGES,
+    fakes_for,
+    two_partition_consumers,
+    within,
+    worker_threads,
+)
 
 LOCAL = "http://127.0.0.1:8000"
 WS = "ws://127.0.0.1:8000"
 URL = f"{WS}/api/clusters/dev/topics/orders/search"
-DEV = {"name": "dev", "env": "dev", "bootstrap_servers": "b1:9092"}
 POLL_S = 0.01
 HIT = {"kind": "value_contains", "needle": "hit"}
 
@@ -32,14 +43,12 @@ def quick_polls(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def consumers() -> LiveConsumers:
-    return LiveConsumers(marks={0: (0, 5), 1: (0, 5)})
+    return two_partition_consumers()
 
 
 @pytest.fixture
 def fakes(consumers: LiveConsumers) -> Fakes:
-    fakes = Fakes()
-    fakes.marks = consumers.marks or fakes.marks
-    return fakes
+    return fakes_for(consumers)
 
 
 @pytest.fixture
@@ -53,16 +62,7 @@ def client(
 
 
 def search_threads() -> list[threading.Thread]:
-    return [t for t in threading.enumerate() if t.name.startswith("kafka-web-search-")]
-
-
-def within(seconds: float, condition: Callable[[], bool]) -> bool:
-    deadline = time.monotonic() + seconds
-    while not condition():
-        if time.monotonic() > deadline:
-            return False
-        time.sleep(0.01)
-    return True
+    return worker_threads("kafka-web-search-")
 
 
 def no_search_threads_within(seconds: float) -> bool:
@@ -206,15 +206,7 @@ def test_works_on_a_read_only_cluster(
         assert receive_until_end(ws)[-1]["reason"] == "cancelled"
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        lambda c: c.delete("/api/clusters/dev"),
-        lambda c: c.post("/api/clusters/dev/disconnect"),
-        lambda c: c.put("/api/clusters/dev", json={**DEV, "region": "eu"}),
-    ],
-    ids=["delete", "disconnect", "edit"],
-)
+@pytest.mark.parametrize("change", CLUSTER_CHANGES, ids=CLUSTER_CHANGE_IDS)
 def test_a_cluster_change_ends_the_search_with_closed(
     client: TestClient, consumers: LiveConsumers, change: Any
 ) -> None:
@@ -436,3 +428,116 @@ def test_same_origin_is_accepted(client: TestClient, consumers: LiveConsumers) -
         searching(consumers)
         ws.send_text("stop")
         assert receive_until_end(ws)[-1]["reason"] == "cancelled"
+
+
+# --- bridge internals --------------------------------------------------------------------------
+
+
+def test_a_client_that_leaves_before_sending_its_request_starts_nothing(
+    client: TestClient, consumers: LiveConsumers
+) -> None:
+    with client.websocket_connect(URL):
+        pass
+
+    assert consumers.created == []
+    assert active_searches(client) == 0
+
+
+class _Registry:
+    def __init__(self, stop_on_register: bool = False):
+        self.stop_on_register = stop_on_register
+        self.unregistered = 0
+
+    def register_stream(self, name: str, stop: threading.Event) -> None:
+        if self.stop_on_register:
+            stop.set()
+
+    def unregister_stream(self, name: str, stop: threading.Event) -> None:
+        self.unregistered += 1
+
+
+def _worker(*, started: bool, alive: bool = False) -> Any:
+    return SimpleNamespace(
+        stop_event=threading.Event(),
+        ident=1 if started else None,
+        name="kafka-web-search-orders",
+        start=lambda: None,
+        join=lambda timeout: None,
+        is_alive=lambda: alive,
+    )
+
+
+def test_a_connection_closed_before_the_worker_starts_ends_closed() -> None:
+    registry = _Registry(stop_on_register=True)
+
+    end = asyncio.run(search_api._run(None, registry, "dev", _worker(started=False)))  # type: ignore[arg-type]
+
+    assert end is CLUSTER_CHANGED
+    assert registry.unregistered == 1
+
+
+def test_a_worker_that_will_not_stop_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def pump(ws: Any, worker: Any, stop: Any) -> Any:
+        return CLIENT_GONE
+
+    monkeypatch.setattr(search_api, "_pump", pump)
+    registry = _Registry()
+
+    with caplog.at_level(logging.WARNING, logger=search_api.logger.name):
+        end = asyncio.run(
+            search_api._run(None, registry, "dev", _worker(started=True, alive=True))  # type: ignore[arg-type]
+        )
+
+    assert end is CLIENT_GONE
+    assert "did not stop in time" in caplog.text
+    assert registry.unregistered == 1
+
+
+def test_the_client_dropping_mid_send_stops_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Ws:
+        async def receive(self) -> Any:
+            await asyncio.Event().wait()  # no client message ever arrives
+
+        async def send_text(self, text: str) -> None:
+            raise WebSocketDisconnect(1006)
+
+    monkeypatch.setattr(search_api, "_match_frames", lambda matches: ["frame"])
+    worker = _worker(started=True, alive=True)
+    worker.matches = queue.SimpleQueue()
+    stop = worker.stop_event
+
+    end = asyncio.run(search_api._pump(Ws(), worker, stop))  # type: ignore[arg-type]
+
+    assert end is CLIENT_GONE
+    assert stop.is_set()
+
+
+class _Receiver:
+    def __init__(self, result: str):
+        self._result = result
+
+    def done(self) -> bool:
+        return True
+
+    def result(self) -> str:
+        return self._result
+
+
+def _finished(reason: str | None, client: str) -> tuple[Any, Any]:
+    progress = SimpleNamespace(scanned=3, matched=1)
+    worker = SimpleNamespace(error=None, reason=reason, progress=progress)
+    return worker, _Receiver(client)
+
+
+def test_a_worker_that_died_without_a_reason_ends_in_an_error() -> None:
+    end = search_api._final(*_finished(None, "stop"))
+
+    assert end.frame is not None
+    assert (end.frame["type"], end.frame["code"]) == ("error", "broker_error")
+    assert end.code == 1011
+
+
+def test_a_cancelled_search_whose_client_is_gone_sends_nothing() -> None:
+    assert search_api._final(*_finished("cancelled", "gone")) is CLIENT_GONE

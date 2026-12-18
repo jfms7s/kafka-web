@@ -97,19 +97,74 @@ function buildRequest(form: Form): SearchParams {
   return request
 }
 
-function endMessage(reason: EndReason, scanned: number, matched: number, seconds: number): string {
-  switch (reason) {
-    case 'end_of_range':
-      return 'Reached the end of the range.'
-    case 'max_scanned':
-      return `Stopped at the ${count(scanned)}-message cap; narrow the time range to scan the rest.`
-    case 'max_seconds':
-      return `Stopped after ${seconds} s.`
-    case 'max_matches':
-      return `Stopped at ${matchesText(matched)}.`
-    case 'cancelled':
-      return 'Cancelled.'
+interface EndFacts {
+  scanned: number
+  matched: number
+  seconds: number
+}
+
+const END_TEXT: Record<EndReason, (facts: EndFacts) => string> = {
+  end_of_range: () => 'Reached the end of the range.',
+  max_scanned: ({ scanned }) =>
+    `Stopped at the ${count(scanned)}-message cap; narrow the time range to scan the rest.`,
+  max_seconds: ({ seconds }) => `Stopped after ${seconds} s.`,
+  max_matches: ({ matched }) => `Stopped at ${matchesText(matched)}.`,
+  cancelled: () => 'Cancelled.',
+}
+
+type Search = ReturnType<typeof useSearch>
+
+/** A server error that names an input shows under it; any other error shows as a line below. */
+function splitError(error: Search['error']): { errors: FieldErrors; formError: string | null } {
+  if (!error) return { errors: {}, formError: null }
+  const inputKey = error.field ? ERROR_INPUT[error.field] : undefined
+  return inputKey
+    ? { errors: { [inputKey]: error.message }, formError: null }
+    : { errors: {}, formError: error.message }
+}
+
+function truncatedById(matches: Search['matches']): Map<string, Truncated> {
+  const byId = new Map<string, Truncated>()
+  for (const { message, truncated } of matches) {
+    if (truncated) byId.set(messageId(message), truncated)
   }
+  return byId
+}
+
+function progressText(progress: NonNullable<Search['progress']>): string {
+  const { scanned, estimate, matched, rate, elapsedMs } = progress
+  const percent = Math.min(100, Math.floor((scanned / Math.max(estimate, 1)) * 100))
+  const of = estimate > 0 ? ` of ~${count(estimate)} (${percent}%)` : ''
+  return `Scanned ${count(scanned)}${of} · ${matchesText(matched)} · ${count(Math.round(rate))} msg/s · ${Math.round(elapsedMs / 1000)} s`
+}
+
+interface LimitFieldProps {
+  label: string
+  error: string | undefined
+  value: string
+  max: number
+  width: string
+  disabled: boolean
+  onChange: (value: string) => void
+}
+
+function LimitField({ label, error, value, max, width, disabled, onChange }: LimitFieldProps) {
+  return (
+    <Field label={label} error={error}>
+      {(props) => (
+        <input
+          {...props}
+          type="number"
+          min={1}
+          max={max}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          disabled={disabled}
+          className={`${INPUT} ${width}`}
+        />
+      )}
+    </Field>
+  )
 }
 
 export function SearchTab({ cluster, topic }: { cluster: string; topic: string }) {
@@ -129,24 +184,9 @@ export function SearchTab({ cluster, topic }: { cluster: string; topic: string }
     search.start(request)
   }
 
-  // A server error that names an input shows under it; any other error shows as a line below.
-  const inputKey = search.error?.field ? ERROR_INPUT[search.error.field] : undefined
-  const errors: FieldErrors = inputKey && search.error ? { [inputKey]: search.error.message } : {}
-  const formError = search.error && !inputKey ? search.error.message : null
-
+  const { errors, formError } = splitError(search.error)
   const messages = useMemo(() => search.matches.map((m) => m.message), [search.matches])
-  const truncated = useMemo(() => {
-    const byId = new Map<string, Truncated>()
-    for (const { message, truncated: cut } of search.matches) {
-      if (cut) byId.set(messageId(message), cut)
-    }
-    return byId
-  }, [search.matches])
-
-  const percent =
-    progress && progress.estimate > 0
-      ? Math.min(100, Math.floor((progress.scanned / progress.estimate) * 100))
-      : null
+  const truncated = useMemo(() => truncatedById(search.matches), [search.matches])
 
   return (
     <div className="space-y-4">
@@ -223,48 +263,33 @@ export function SearchTab({ cluster, topic }: { cluster: string; topic: string }
         <details>
           <summary className="cursor-pointer text-sm text-slate-600">Limits</summary>
           <div className="mt-3 flex flex-wrap items-end gap-4">
-            <Field label="Max scanned" error={errors.maxScanned}>
-              {(props) => (
-                <input
-                  {...props}
-                  type="number"
-                  min={1}
-                  max={SEARCH_MAX.max_scanned}
-                  value={form.maxScanned}
-                  onChange={(e) => change({ maxScanned: e.target.value })}
-                  disabled={running}
-                  className={`${INPUT} w-36`}
-                />
-              )}
-            </Field>
-            <Field label="Max seconds" error={errors.maxSeconds}>
-              {(props) => (
-                <input
-                  {...props}
-                  type="number"
-                  min={1}
-                  max={SEARCH_MAX.max_seconds}
-                  value={form.maxSeconds}
-                  onChange={(e) => change({ maxSeconds: e.target.value })}
-                  disabled={running}
-                  className={`${INPUT} w-28`}
-                />
-              )}
-            </Field>
-            <Field label="Max matches" error={errors.maxMatches}>
-              {(props) => (
-                <input
-                  {...props}
-                  type="number"
-                  min={1}
-                  max={SEARCH_MAX.max_matches}
-                  value={form.maxMatches}
-                  onChange={(e) => change({ maxMatches: e.target.value })}
-                  disabled={running}
-                  className={`${INPUT} w-28`}
-                />
-              )}
-            </Field>
+            <LimitField
+              label="Max scanned"
+              error={errors.maxScanned}
+              value={form.maxScanned}
+              max={SEARCH_MAX.max_scanned}
+              width="w-36"
+              disabled={running}
+              onChange={(maxScanned) => change({ maxScanned })}
+            />
+            <LimitField
+              label="Max seconds"
+              error={errors.maxSeconds}
+              value={form.maxSeconds}
+              max={SEARCH_MAX.max_seconds}
+              width="w-28"
+              disabled={running}
+              onChange={(maxSeconds) => change({ maxSeconds })}
+            />
+            <LimitField
+              label="Max matches"
+              error={errors.maxMatches}
+              value={form.maxMatches}
+              max={SEARCH_MAX.max_matches}
+              width="w-28"
+              disabled={running}
+              onChange={(maxMatches) => change({ maxMatches })}
+            />
           </div>
         </details>
 
@@ -281,18 +306,12 @@ export function SearchTab({ cluster, topic }: { cluster: string; topic: string }
 
       {running && (
         <p role="status" className="text-sm text-slate-600">
-          {progress
-            ? `Scanned ${count(progress.scanned)}${
-                progress.estimate > 0 ? ` of ~${count(progress.estimate)} (${percent}%)` : ''
-              } · ${matchesText(progress.matched)} · ${count(Math.round(progress.rate))} msg/s · ${Math.round(
-                progress.elapsedMs / 1000,
-              )} s`
-            : 'Searching…'}
+          {progress ? progressText(progress) : 'Searching…'}
         </p>
       )}
       {end && (
         <p role="status" className="text-sm text-slate-700">
-          {endMessage(end.reason, end.scanned, end.matched, submittedSeconds)} Scanned{' '}
+          {END_TEXT[end.reason]({ ...end, seconds: submittedSeconds })} Scanned{' '}
           {count(end.scanned)}, {matchesText(end.matched)}.
         </p>
       )}

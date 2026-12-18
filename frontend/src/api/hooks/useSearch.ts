@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { components } from '../schema'
 import type { MessageView } from './messages'
+import { release, topicSocketUrl } from './socket'
 
 /** The search's query (backend `SearchRequest`); timestamps are epoch ms. */
 export type SearchParams = components['schemas']['SearchRequest']
@@ -12,12 +13,12 @@ export type EndReason = components['schemas']['EndFrameView']['reason']
 export const SEARCH_DEFAULTS = { max_scanned: 1_000_000, max_seconds: 60, max_matches: 200 }
 export const SEARCH_MAX = { max_scanned: 10_000_000, max_seconds: 300, max_matches: 1000 }
 
-export interface SearchMatch {
+interface SearchMatch {
   message: MessageView
   truncated: Truncated | null
 }
 
-export interface SearchProgress {
+interface SearchProgress {
   scanned: number
   matched: number
   elapsedMs: number
@@ -26,13 +27,13 @@ export interface SearchProgress {
   estimate: number
 }
 
-export interface SearchEnd {
+interface SearchEnd {
   reason: EndReason
   scanned: number
   matched: number
 }
 
-export interface SearchError {
+interface SearchError {
   code: string
   message: string
   field?: string | null
@@ -49,20 +50,6 @@ type Frame =
 const CLUSTER_CHANGED: SearchError = {
   code: 'cluster_changed',
   message: 'The search stopped: the cluster was edited, deleted or disconnected.',
-}
-
-/** The search endpoint on this page's own origin (`ws:` or `wss:` to match the page). */
-function searchUrl(cluster: string, topic: string): string {
-  const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const path = `/api/clusters/${encodeURIComponent(cluster)}/topics/${encodeURIComponent(topic)}/search`
-  return `${scheme}//${location.host}${path}`
-}
-
-/** Ask the server to stop (when it can hear us), then close; no handler of ours fires after. */
-function release(ws: WebSocket) {
-  ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null
-  if (ws.readyState === WebSocket.OPEN) ws.send('stop')
-  if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(1000)
 }
 
 /**
@@ -95,7 +82,7 @@ export function useSearch(cluster: string, topic: string) {
     (request: SearchParams) => {
       if (socket.current) release(socket.current)
       reset(true)
-      const ws = new WebSocket(searchUrl(cluster, topic))
+      const ws = new WebSocket(topicSocketUrl(cluster, topic, 'search'))
       socket.current = ws
       const firstPositions = new Map<number, number>()
       let ended = false // a final end/error/closed frame arrived; the close that follows is expected

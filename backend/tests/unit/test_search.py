@@ -6,9 +6,11 @@ from typing import Any
 import pytest
 
 from kafka_web.api.schemas.search import SearchRequest
-from kafka_web.errors import NotFound, ValidationFailed
+from kafka_web.errors import BrokerError, NotFound, ValidationFailed
+from kafka_web.services import search as search_service
 from kafka_web.services.search import (
     FIELD_MAX_BYTES,
+    SearchProgress,
     SearchWorker,
     build_match,
     compile_predicate,
@@ -43,6 +45,13 @@ def test_predicate_matches_raw_bytes(
     kind: str, header: str | None, message: FakeMessage, expected: bool
 ) -> None:
     assert compile_predicate(kind, "c-1", header)(message) is expected
+
+
+def test_str_payloads_are_matched_as_their_utf8_bytes() -> None:
+    message: Any = FakeMessage(key="c-1", value="has c-1 inside")  # type: ignore[arg-type]
+
+    assert compile_predicate("key_equals", "c-1")(message)
+    assert compile_predicate("value_contains", "c-1")(message)
 
 
 def test_needle_is_matched_as_utf8_bytes() -> None:
@@ -354,3 +363,56 @@ def test_a_missing_topic_is_an_error_not_an_end() -> None:
 
     assert isinstance(worker.error, NotFound)
     assert worker.reason is None
+
+
+def _worker(factory: Any, clock: FakeClock) -> SearchWorker:
+    return SearchWorker(
+        {},
+        FakeOffsetsAdmin({0: (0, 5)}),  # type: ignore[arg-type]
+        "orders",
+        request(),
+        compile_predicate("value_contains", "hit"),
+        threading.Event(),
+        consumer_factory=factory,
+        clock=clock,
+    )
+
+
+def test_a_consumer_that_cannot_be_created_is_an_error_not_an_end() -> None:
+    def refuse(conf: dict[str, Any]) -> Any:
+        raise BrokerError("no brokers")
+
+    worker = _worker(refuse, FakeClock())
+    worker.run()
+
+    assert isinstance(worker.error, BrokerError)
+    assert worker.reason is None
+
+
+def test_a_stop_during_setup_ends_cancelled_and_never_assigns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FakeClock()
+    consumers: list[FakeConsumer] = []
+
+    def factory(conf: dict[str, Any]) -> FakeConsumer:
+        consumers.append(FakeConsumer(conf, clock=clock, marks={0: (0, 5)}))
+        return consumers[0]
+
+    worker = _worker(factory, clock)
+    plan_start_offsets = search_service.plan_start_offsets
+
+    def stop_then_plan(*args: Any, **kwargs: Any) -> dict[int, int]:
+        worker.stop_event.set()  # the stop arrives between two setup calls
+        return plan_start_offsets(*args, **kwargs)
+
+    monkeypatch.setattr(search_service, "plan_start_offsets", stop_then_plan)
+    worker.run()
+
+    assert worker.reason == "cancelled"
+    assert consumers[0].assigned is None
+    assert consumers[0].closed
+
+
+def test_elapsed_is_zero_before_the_scan_starts() -> None:
+    assert SearchProgress(FakeClock()).elapsed() == 0.0

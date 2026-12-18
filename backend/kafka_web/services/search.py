@@ -56,12 +56,8 @@ def _raw(data: bytes | str | None) -> bytes | None:
     return data
 
 
-def compile_predicate(kind: str, needle: str, header: str | None = None) -> Predicate:
-    """A function from a message to match / no match, working on raw bytes, case-sensitive.
-
-    `ValidationFailed` (field `predicate.<name>`) for an unknown kind, an empty or over-long
-    needle, a missing header name or a needle that has no UTF-8 encoding.
-    """
+def _needle_bytes(needle: str) -> bytes:
+    """The needle's UTF-8 bytes; `ValidationFailed` when it is empty, over-long or not text."""
     if not needle:
         raise ValidationFailed("predicate.needle: must not be empty", field="predicate.needle")
     if len(needle) > NEEDLE_MAX_CHARS:
@@ -69,27 +65,42 @@ def compile_predicate(kind: str, needle: str, header: str | None = None) -> Pred
             f"predicate.needle: at most {NEEDLE_MAX_CHARS} characters", field="predicate.needle"
         )
     try:
-        wanted = needle.encode()
+        return needle.encode()
     except UnicodeEncodeError:
         raise ValidationFailed(
             "predicate.needle: not valid text", field="predicate.needle"
         ) from None
-    match kind:
-        case "key_equals":
-            return lambda msg: _raw(msg.key()) == wanted
-        case "key_contains":
-            return lambda msg: wanted in (_raw(msg.key()) or b"")
-        case "value_contains":
-            return lambda msg: wanted in (_raw(msg.value()) or b"")
-        case "header_equals":
-            if not header:
-                raise ValidationFailed(
-                    "predicate.header: required for header_equals", field="predicate.header"
-                )
-            return lambda msg: any(
-                name == header and _raw(value) == wanted for name, value in msg.headers() or []
-            )
-    raise ValidationFailed(f"predicate.kind: unknown kind {kind!r}", field="predicate.kind")
+
+
+def _header_equals(wanted: bytes, header: str | None) -> Predicate:
+    if not header:
+        raise ValidationFailed(
+            "predicate.header: required for header_equals", field="predicate.header"
+        )
+    return lambda msg: any(
+        name == header and _raw(value) == wanted for name, value in msg.headers() or []
+    )
+
+
+_PREDICATES: dict[str, Callable[[bytes, str | None], Predicate]] = {
+    "key_equals": lambda wanted, _header: lambda msg: _raw(msg.key()) == wanted,
+    "key_contains": lambda wanted, _header: lambda msg: wanted in (_raw(msg.key()) or b""),
+    "value_contains": lambda wanted, _header: lambda msg: wanted in (_raw(msg.value()) or b""),
+    "header_equals": _header_equals,
+}
+
+
+def compile_predicate(kind: str, needle: str, header: str | None = None) -> Predicate:
+    """A function from a message to match / no match, working on raw bytes, case-sensitive.
+
+    `ValidationFailed` (field `predicate.<name>`) for an unknown kind, an empty or over-long
+    needle, a missing header name or a needle that has no UTF-8 encoding.
+    """
+    wanted = _needle_bytes(needle)
+    build = _PREDICATES.get(kind)
+    if build is None:
+        raise ValidationFailed(f"predicate.kind: unknown kind {kind!r}", field="predicate.kind")
+    return build(wanted, header)
 
 
 # --- truncation --------------------------------------------------------------------------------
@@ -260,30 +271,8 @@ class SearchWorker(threading.Thread):
             budget,
             self.stop_event,
         )
-        lookup = None
-        if params.start == "timestamp":
-            timestamp = params.timestamp
-            assert timestamp is not None  # validate_start
-            lookup = retry_setup(
-                lambda b: lookup_timestamp_offsets(consumer, topic, partitions, timestamp, b),
-                budget,
-                self.stop_event,
-            )
-        plan = plan_start_offsets(
-            params.start, marks, 0, offset=params.offset, timestamp_offsets=lookup
-        )
-        ends = {p: high for p, (_, high) in marks.items()}
-        if params.end_timestamp is not None:
-            end_timestamp = params.end_timestamp
-            resolved = retry_setup(
-                lambda b: lookup_timestamp_offsets(consumer, topic, partitions, end_timestamp, b),
-                budget,
-                self.stop_event,
-            )
-            # -1: no message at/after the end time, so the whole partition is inside the range
-            ends = {
-                p: high if resolved[p] < 0 else min(resolved[p], high) for p, high in ends.items()
-            }
+        plan = self._start_plan(consumer, partitions, marks, budget)
+        ends = self._range_ends(consumer, partitions, marks, budget)
         plan = {p: start for p, start in plan.items() if start < ends[p]}
         if self.stop_event.is_set():
             return False
@@ -295,29 +284,89 @@ class SearchWorker(threading.Thread):
             )
         return True
 
+    def _start_plan(
+        self,
+        consumer: Consumer,
+        partitions: list[int],
+        marks: dict[int, tuple[int, int]],
+        budget: SlicedBudget,
+    ) -> dict[int, int]:
+        """The offset each partition starts at."""
+        params = self._params
+        lookup = None
+        if params.start == "timestamp":
+            lookup = self._lookup(consumer, partitions, params.timestamp, budget)
+        return plan_start_offsets(
+            params.start, marks, 0, offset=params.offset, timestamp_offsets=lookup
+        )
+
+    def _range_ends(
+        self,
+        consumer: Consumer,
+        partitions: list[int],
+        marks: dict[int, tuple[int, int]],
+        budget: SlicedBudget,
+    ) -> dict[int, int]:
+        """The exclusive end per partition: the high watermark, or where `end_timestamp` cuts."""
+        ends = {p: high for p, (_, high) in marks.items()}
+        if self._params.end_timestamp is None:
+            return ends
+        resolved = self._lookup(consumer, partitions, self._params.end_timestamp, budget)
+        # -1: no message at/after the end time, so the whole partition is inside the range
+        return {p: high if resolved[p] < 0 else min(resolved[p], high) for p, high in ends.items()}
+
+    def _lookup(
+        self,
+        consumer: Consumer,
+        partitions: list[int],
+        timestamp: int | None,
+        budget: SlicedBudget,
+    ) -> dict[int, int]:
+        """The offsets the timestamp resolves to, per partition."""
+        assert timestamp is not None  # validate_start / the caller's None check
+        topic = self._topic
+        return retry_setup(
+            lambda b: lookup_timestamp_offsets(consumer, topic, partitions, timestamp, b),
+            budget,
+            self.stop_event,
+        )
+
     def _scan(self, consumer: Consumer) -> EndReason:
         params, progress = self._params, self.progress
-        positions, ends = progress.positions, progress.ends
         progress.start()
         deadline = self.clock() + params.max_seconds
         while True:
-            if self.stop_event.is_set():
-                return "cancelled"
-            if is_done(positions, ends):
-                return "end_of_range"
             remaining = deadline - self.clock()
-            if remaining <= 0:
-                return "max_seconds"
-            if progress.scanned >= params.max_scanned:
-                return "max_scanned"
+            reason = self._limit_reached(remaining)
+            if reason is not None:
+                return reason
             # Never ask for more than the cap still allows (EOF events don't count as scanned).
             batch = min(BATCH_SIZE, params.max_scanned - progress.scanned)
             for msg in receive_batch(consumer, min(POLL_SLICE_S, remaining), batch):
-                if not track(msg, positions, ends):
-                    continue
-                progress.scanned += 1
-                if self._predicate(msg):
-                    progress.matched += 1
-                    self.matches.put(msg)
-                    if progress.matched >= params.max_matches:
-                        return "max_matches"
+                if self._take(msg):
+                    return "max_matches"
+
+    def _limit_reached(self, remaining: float) -> EndReason | None:
+        """Why the scan must end before the next batch, or None to go on."""
+        progress = self.progress
+        if self.stop_event.is_set():
+            return "cancelled"
+        if is_done(progress.positions, progress.ends):
+            return "end_of_range"
+        if remaining <= 0:
+            return "max_seconds"
+        if progress.scanned >= self._params.max_scanned:
+            return "max_scanned"
+        return None
+
+    def _take(self, msg: Message) -> bool:
+        """Count one message and queue it when it matches; True when that was the last match."""
+        progress = self.progress
+        if not track(msg, progress.positions, progress.ends):
+            return False
+        progress.scanned += 1
+        if not self._predicate(msg):
+            return False
+        progress.matched += 1
+        self.matches.put(msg)
+        return progress.matched >= self._params.max_matches

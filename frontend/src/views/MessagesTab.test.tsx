@@ -5,17 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../components/Toasts'
 import type { Schema } from '../test/api'
 import { mockVirtualLayout } from '../test/layout'
+import { topicConfig } from '../test/topic'
 import { MessagesTab } from './MessagesTab'
-
-const config = {
-  name: 'orders',
-  replication_factor: 1,
-  partitions: [
-    { id: 0, leader: 1, replicas: [1], isr: [1] },
-    { id: 1, leader: 1, replicas: [1], isr: [1] },
-  ],
-  entries: [],
-} satisfies Schema<'TopicConfigView'>
 
 const text = (data: string, json?: unknown) => ({
   encoding: 'utf-8',
@@ -60,7 +51,7 @@ let view: ReturnType<typeof render>
 function setup(respond?: (url: URL, request: Request) => Response | Promise<Response>) {
   fetchMock = vi.fn(async (request: Request) => {
     const url = new URL(request.url)
-    if (url.pathname.endsWith('/config')) return Response.json(config)
+    if (url.pathname.endsWith('/config')) return Response.json(topicConfig)
     return (await respond?.(url, request)) ?? Response.json({ messages } satisfies Schema<'MessageListView'>)
   })
   vi.stubGlobal('fetch', fetchMock)
