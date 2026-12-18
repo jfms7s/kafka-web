@@ -83,11 +83,11 @@ _FATAL_CLIENT_ERRORS = {
 logger = logging.getLogger(__name__)
 
 
-class _Stopped(Exception):
+class Stopped(Exception):
     """The stop event was set during setup: not a failure."""
 
 
-class _SlicedBudget(Budget):
+class SlicedBudget(Budget):
     """The setup budget, handed out in slices of at most SETUP_SLICE_S; stops when told to."""
 
     def __init__(self, stop: threading.Event):
@@ -96,8 +96,29 @@ class _SlicedBudget(Budget):
 
     def call_timeout(self) -> float:
         if self._stop.is_set():
-            raise _Stopped
+            raise Stopped
         return min(SETUP_SLICE_S, super().call_timeout())
+
+
+def retry_setup[T](call: Callable[[Budget], T], budget: SlicedBudget, stop: threading.Event) -> T:
+    """Run one setup step, retrying timeouts / unreachable brokers until the budget is spent.
+
+    Raises `Stopped` as soon as a stop is noticed (between slices, at most about a slice).
+    """
+    while True:
+        began = time.monotonic()
+        try:
+            return call(budget)
+        except AppError as exc:
+            if exc.code not in _RETRYABLE_SETUP_CODES:
+                raise
+            failure = exc
+        # Sit out the rest of the slice, so an instantly failing call does not spin; a stop
+        # ends the wait at once.
+        if stop.wait(max(0.0, SETUP_SLICE_S - (time.monotonic() - began))):
+            raise Stopped
+        if budget.remaining() <= 0:
+            raise failure  # the last real cause, not just "out of time"
 
 
 def message_size(msg: Message) -> int:
@@ -202,7 +223,7 @@ class StreamWorker(threading.Thread):
         try:
             if self._assign(consumer):
                 self._poll(consumer)
-        except _Stopped:
+        except Stopped:
             pass
         except Exception as exc:
             self.error = map_kafka_exception(exc)
@@ -222,8 +243,8 @@ class StreamWorker(threading.Thread):
             logger.info("Live stream on %r: client error %s", self._topic, err.name())
 
     def _assign(self, consumer: Consumer) -> bool:
-        """Assign the start positions; False (or `_Stopped`) when stopped during setup."""
-        budget = _SlicedBudget(self.stop_event)
+        """Assign the start positions; False (or `Stopped`) when stopped during setup."""
+        budget = SlicedBudget(self.stop_event)
         params, topic = self._params, self._topic
         isolation = consumer_isolation_level(self._config())
         partitions = self._retrying(
@@ -269,25 +290,8 @@ class StreamWorker(threading.Thread):
         mapped_kafka_call(lambda: consumer.assign(tps))
         return True
 
-    def _retrying[T](self, call: Callable[[Budget], T], budget: _SlicedBudget) -> T:
-        """Run one setup step, retrying timeouts / unreachable brokers until the budget is spent.
-
-        Raises `_Stopped` as soon as a stop is noticed (between slices, at most about a slice).
-        """
-        while True:
-            began = time.monotonic()
-            try:
-                return call(budget)
-            except AppError as exc:
-                if exc.code not in _RETRYABLE_SETUP_CODES:
-                    raise
-                failure = exc
-            # Sit out the rest of the slice, so an instantly failing call does not spin; a stop
-            # ends the wait at once.
-            if self.stop_event.wait(max(0.0, SETUP_SLICE_S - (time.monotonic() - began))):
-                raise _Stopped
-            if budget.remaining() <= 0:
-                raise failure  # the last real cause, not just "out of time"
+    def _retrying[T](self, call: Callable[[Budget], T], budget: SlicedBudget) -> T:
+        return retry_setup(call, budget, self.stop_event)
 
     def _confirm_client_error(self, consumer: Consumer) -> None:
         """Raise the reported client error, unless it was a transient all-brokers-down."""

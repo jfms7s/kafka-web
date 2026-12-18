@@ -2,6 +2,7 @@
 
 import logging
 import os
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,7 +20,7 @@ from starlette.routing import get_route_path
 from starlette.staticfiles import PathLike
 from starlette.types import Scope
 
-from kafka_web.api import clusters, groups, messages, stream, topics
+from kafka_web.api import clusters, groups, messages, search, stream, topics
 from kafka_web.api.security import LocalHostMiddleware, LocalOriginMiddleware, NoFramingMiddleware
 from kafka_web.config.paths import config_dir
 from kafka_web.config.secrets import SecretStore
@@ -118,7 +119,7 @@ def create_app(
     consumer_factory: Callable[[dict[str, Any]], Consumer] = Consumer,
     stream_poll_interval: float = POLL_INTERVAL_S,
 ) -> FastAPI:
-    """`consumer_factory` builds the live-stream consumers (tests inject a fake);
+    """`consumer_factory` builds the live-stream and search consumers (tests inject a fake);
     `stream_poll_interval` is their poll timeout (tests shorten it so a stop is quick)."""
     store = store if store is not None else ClusterStore(config_dir(), SecretStore())
     registry = registry if registry is not None else ConnectionRegistry(store)
@@ -134,6 +135,8 @@ def create_app(
     app.state.clusters = ClusterManager(store, registry)
     app.state.consumer_factory = consumer_factory
     app.state.stream_poll_interval = stream_poll_interval
+    app.state.active_searches = 0  # running message searches; the route caps them
+    app.state.search_clock = time.monotonic  # tests replace it to drive max_seconds
 
     # Outermost first: a foreign Host is refused before the Origin check or any route runs.
     # NoFramingMiddleware is added last, so it is outermost: their 400 and 403 forbid framing too.
@@ -151,6 +154,7 @@ def create_app(
     app.include_router(groups.router, prefix="/api")
     app.include_router(messages.router, prefix="/api")
     app.include_router(stream.router, prefix="/api")
+    app.include_router(search.router, prefix="/api")
     if static_dir is not None:
         app.mount("/", SpaStaticFiles(directory=static_dir, html=True), name="static")
     return app

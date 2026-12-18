@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from keyring.backends.null import Keyring as NullKeyring
 
 from kafka_web.api.app import create_app
+from kafka_web.api.schemas.search import SCHEMA_MODELS as SEARCH_SCHEMA_MODELS
 from kafka_web.api.schemas.stream import SCHEMA_MODELS
 from kafka_web.config.secrets import SecretStore
 from kafka_web.config.store import ClusterStore
@@ -23,7 +24,7 @@ def build_openapi(app: FastAPI) -> dict[str, Any]:
     """`app.openapi()` plus the WebSocket frames and query: FastAPI emits no models for those."""
     doc = app.openapi()
     schemas = doc.setdefault("components", {}).setdefault("schemas", {})
-    for model in SCHEMA_MODELS:
+    for model in (*SCHEMA_MODELS, *SEARCH_SCHEMA_MODELS):
         schema = model.model_json_schema(ref_template="#/components/schemas/{model}")
         for name, nested in schema.pop("$defs", {}).items():
             schemas.setdefault(name, nested)
