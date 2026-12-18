@@ -201,6 +201,14 @@ def _committed_offsets(
     return _run_group_request(fetch, timeout)
 
 
+def make_offset(topic: str, partition: int, committed: int, end: int | None) -> Offset:
+    """One partition's offsets and lag: clamped at 0, unknown when either side is missing."""
+    known = committed if committed >= 0 else None
+    end = end if end is not None and end >= 0 else None
+    lag = None if known is None or end is None else max(0, end - known)
+    return Offset(topic, partition, known, end, lag)
+
+
 def _offset_views(
     admin: AdminClient, committed: dict[tuple[str, int], int], timeout: float
 ) -> list[Offset]:
@@ -213,10 +221,7 @@ def _offset_views(
             if end.code != "topic_not_found":  # a deleted topic just leaves its lag unknown
                 raise end
             end = None
-        known = offset if offset >= 0 else None
-        end = end if end is not None and end >= 0 else None
-        lag = None if known is None or end is None else max(0, end - known)
-        views.append(Offset(topic, partition, known, end, lag))
+        views.append(make_offset(topic, partition, offset, end))
     return views
 
 

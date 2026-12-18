@@ -3,8 +3,14 @@ import type { FormEvent } from 'react'
 import { Link, useParams } from 'react-router'
 import { applyFieldError } from '../api/fieldErrors'
 import type { FieldErrors } from '../api/fieldErrors'
-import { groupsPath, useCreateGroup, useGroups } from '../api/hooks/groups'
-import type { CreateGroupRequest } from '../api/hooks/groups'
+import {
+  fetchOffsetsCsv,
+  groupsPath,
+  useCreateGroup,
+  useGroups,
+  useLagOverview,
+} from '../api/hooks/groups'
+import type { CreateGroupRequest, GroupLag, LagOverview } from '../api/hooks/groups'
 import { useTopics } from '../api/hooks/topics'
 import { useWriteGuard } from '../api/hooks/writeGuard'
 import { Field } from '../components/Field'
@@ -20,9 +26,11 @@ export function ConsumerGroups() {
   const guard = useWriteGuard(cluster, 'This cluster is read-only, so groups cannot be created.')
   const [filter, setFilter] = useState('')
   const [creating, setCreating] = useState(false)
+  const lagView = useLagView(cluster, filter)
 
   const needle = filter.trim().toLowerCase()
   const visible = groups?.filter((g) => g.group_id.toLowerCase().includes(needle))
+  const rows = lagView.sorted(visible)
 
   return (
     <div>
@@ -38,6 +46,7 @@ export function ConsumerGroups() {
           >
             Refresh
           </button>
+          <LagButtons view={lagView} />
         </div>
       </div>
 
@@ -61,8 +70,104 @@ export function ConsumerGroups() {
         noMatch={visible?.length === 0 && needle !== ''}
       />
 
-      {visible && visible.length > 0 && <GroupsTable cluster={cluster} groups={visible} />}
+      <LagStatus lag={lagView.lag} />
+
+      {rows && rows.length > 0 && (
+        <GroupsTable
+          cluster={cluster}
+          groups={rows}
+          lag={lagView.byGroup}
+          descending={lagView.descending}
+          onToggleSort={lagView.toggleSort}
+        />
+      )}
     </div>
+  )
+}
+
+/** Download the offsets CSV of the groups matching `filter`; failures are toasted. */
+function useOffsetsDownload(cluster: string, filter: string) {
+  const toast = useToast()
+  const [downloading, setDownloading] = useState(false)
+  const download = async () => {
+    setDownloading(true)
+    try {
+      const { blob, filename } = await fetchOffsetsCsv(cluster, filter.trim())
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      document.body.append(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    } catch (failure) {
+      toast.error(failure)
+    } finally {
+      setDownloading(false)
+    }
+  }
+  return { downloading, download }
+}
+
+/** Lag state of the page: the query, its load trigger, the CSV download and the sort order. */
+function useLagView(cluster: string, filter: string) {
+  // The filter text sent with the last Load lag click; null until the first click.
+  const [lagFilter, setLagFilter] = useState<string | null>(null)
+  const [descending, setDescending] = useState(true)
+  const lag = useLagOverview(cluster, lagFilter ?? '', lagFilter !== null)
+  const csv = useOffsetsDownload(cluster, filter)
+  const byGroup = lag.data ? new Map(lag.data.groups.map((g) => [g.group_id, g])) : undefined
+
+  const load = () => {
+    const sent = filter.trim()
+    if (sent === lagFilter) void lag.refetch()
+    else setLagFilter(sent)
+  }
+  const sorted = (visible?: GroupRow[]) =>
+    visible && byGroup ? sortByLag(visible, byGroup, descending) : visible
+
+  return {
+    lag,
+    byGroup,
+    descending,
+    toggleSort: () => setDescending((d) => !d),
+    load,
+    sorted,
+    ...csv,
+  }
+}
+
+type LagView = ReturnType<typeof useLagView>
+
+function LagButtons({ view }: { view: LagView }) {
+  return (
+    <>
+      <button type="button" onClick={view.load} disabled={view.lag.isFetching} className={BUTTON}>
+        {view.lag.data ? 'Refresh lag' : 'Load lag'}
+      </button>
+      <button
+        type="button"
+        onClick={() => void view.download()}
+        disabled={view.downloading}
+        className={BUTTON}
+      >
+        Download offsets CSV
+      </button>
+    </>
+  )
+}
+
+function LagStatus({ lag }: { lag: LagView['lag'] }) {
+  return (
+    <>
+      {lag.error && (
+        <p role="alert" className="mt-2 text-sm text-red-700">
+          Could not load lag: {lag.error.message}
+        </p>
+      )}
+      {lag.data && <LagSummary overview={lag.data} />}
+    </>
   )
 }
 
@@ -86,7 +191,41 @@ function CreateGroupButton({
 
 type GroupRow = NonNullable<ReturnType<typeof useGroups>['data']>[number]
 
-function GroupsTable({ cluster, groups }: { cluster: string; groups: GroupRow[] }) {
+/** Sort by total lag; groups with unknown lag (or no entry) always come last. */
+function sortByLag(groups: GroupRow[], lag: Map<string, GroupLag>, descending: boolean) {
+  const value = (g: GroupRow) => lag.get(g.group_id)?.total_lag ?? null
+  return [...groups].sort((a, b) => {
+    const x = value(a)
+    const y = value(b)
+    if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1
+    return descending ? y - x : x - y
+  })
+}
+
+function LagSummary({ overview }: { overview: LagOverview }) {
+  const at = new Date(overview.captured_at).toLocaleTimeString('en-GB')
+  return (
+    <p className="mt-2 text-sm text-slate-600">
+      Lag at {at}
+      {overview.truncated &&
+        ` for ${overview.included_groups} of ${overview.total_groups} groups — narrow the filter to see the rest`}
+    </p>
+  )
+}
+
+function GroupsTable({
+  cluster,
+  groups,
+  lag,
+  descending,
+  onToggleSort,
+}: {
+  cluster: string
+  groups: GroupRow[]
+  lag?: Map<string, GroupLag>
+  descending: boolean
+  onToggleSort: () => void
+}) {
   return (
     <table className={`mt-4 ${TABLE}`}>
       <thead className="bg-slate-100 text-left text-slate-600">
@@ -94,6 +233,14 @@ function GroupsTable({ cluster, groups }: { cluster: string; groups: GroupRow[] 
           <th className={TH}>Group id</th>
           <th className={TH}>State</th>
           <th className={TH}>Type</th>
+          {lag && <th className={TH}>Members</th>}
+          {lag && (
+            <th className={TH} aria-sort={descending ? 'descending' : 'ascending'}>
+              <button type="button" onClick={onToggleSort} className="font-medium">
+                Lag {descending ? '▼' : '▲'}
+              </button>
+            </th>
+          )}
         </tr>
       </thead>
       <tbody>
@@ -111,11 +258,34 @@ function GroupsTable({ cluster, groups }: { cluster: string; groups: GroupRow[] 
               <GroupStateBadge state={group.state} />
             </td>
             <td className="px-3 py-2">{group.type}</td>
+            {lag && <LagCells entry={lag.get(group.group_id)} />}
           </tr>
         ))}
       </tbody>
     </table>
   )
+}
+
+function LagCells({ entry }: { entry?: GroupLag }) {
+  return (
+    <>
+      <td className="px-3 py-2">{entry?.members ?? '—'}</td>
+      <td className="px-3 py-2">
+        <LagValue entry={entry} />
+      </td>
+    </>
+  )
+}
+
+function LagValue({ entry }: { entry?: GroupLag }) {
+  if (entry?.error) {
+    return (
+      <span title={entry.error.message} className="font-semibold text-red-700">
+        !
+      </span>
+    )
+  }
+  return <>{entry?.total_lag?.toLocaleString('en-US') ?? '—'}</>
 }
 
 /** The API field names the create form shows an error under; others are toasted. */

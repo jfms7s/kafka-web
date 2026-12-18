@@ -3,6 +3,8 @@ import { api, unwrap } from '../client'
 import type { components } from '../schema'
 import { clustersKey } from './clusters'
 
+export type LagOverview = components['schemas']['LagOverviewView']
+export type GroupLag = components['schemas']['GroupLagView']
 export type GroupDetail = components['schemas']['GroupDetailView']
 export type GroupOffset = components['schemas']['OffsetView']
 export type CreateGroupRequest = components['schemas']['CreateGroupRequest']
@@ -22,6 +24,43 @@ export const useGroups = (cluster: string) =>
       (await unwrap(api.GET('/api/clusters/{name}/groups', { params: { path: { name: cluster } } })))
         .groups,
   })
+
+/** Not under `groupsKey`: a group may be named `lag`, and group writes need not refetch it. */
+const lagKey = (cluster: string, filter: string) => [...clustersKey, cluster, 'lag', filter] as const
+
+/**
+ * The cluster-wide lag overview. It reads every group's offsets, so it only runs once `enabled`
+ * and never refetches on its own: the caller's refresh button does that. The unfiltered query
+ * (`filter` empty) is shared between the groups list and a topic's Consumers tab.
+ */
+export const useLagOverview = (cluster: string, filter: string, enabled: boolean) =>
+  useQuery({
+    queryKey: lagKey(cluster, filter),
+    enabled,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    queryFn: () =>
+      unwrap(
+        api.GET('/api/clusters/{name}/lag', {
+          params: { path: { name: cluster }, query: filter === '' ? {} : { filter } },
+        }),
+      ),
+  })
+
+/** Fetch the offsets CSV; a 422 or 5xx throws an `ApiError`. */
+export async function fetchOffsetsCsv(
+  cluster: string,
+  filter: string,
+): Promise<{ blob: Blob; filename: string }> {
+  const result = await api.GET('/api/clusters/{name}/lag/offsets.csv', {
+    params: { path: { name: cluster }, query: filter === '' ? {} : { filter } },
+    parseAs: 'blob',
+  })
+  const blob = (await unwrap(Promise.resolve(result))) as Blob
+  const disposition = result.response.headers.get('Content-Disposition') ?? ''
+  const match = /filename="?([^";]+)"?/.exec(disposition)
+  return { blob, filename: match?.[1] ?? `${cluster}-offsets.csv` }
+}
 
 export const useGroup = (cluster: string, group: string) =>
   useQuery({

@@ -13,6 +13,11 @@ can be open at once, each in its own browser tab.
   a partition's `[earliest, end]` are clamped into it and flagged, and partitions not chosen keep
   their offsets. The UI then commits exactly the previewed targets (as `to_offset`), so nothing
   that moved after the preview changes what is committed.
+  **Load lag** on the groups list fills in every group's member count and total lag (up to 500
+  groups, read-only, so it also works on read-only clusters); **Download offsets CSV** saves one
+  row per committed partition (`group,topic,partition,committed,end,lag,captured_at,error`) and
+  asks you to narrow the filter above 500 groups. A topic's **Consumers** tab lists the groups
+  that read it.
 - Browsing leaves no trace on the cluster: consumers use a throwaway `kafka-web-<uuid>` group id,
   `assign()` instead of `subscribe()`, and never commit.
 

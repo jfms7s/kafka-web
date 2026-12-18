@@ -688,6 +688,15 @@ class FakeGroupAdmin:
         self.alter_failures: list[BaseException] = []
         self.describe_calls = 0
         self.list_offsets_errors: dict[tuple[str, int], BaseException] = {}
+        self.list_offsets_calls = 0
+        # Per-group failure of the committed-offsets request (the lag overview's fan-out).
+        self.committed_errors: dict[str, BaseException] = {}
+        # With a delay, committed-offsets futures stay pending that long (a timer thread completes
+        # them), so `max_in_flight` can show how many were outstanding at once.
+        self.offsets_delay: float | None = None
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self._lock = threading.Lock()
         self.alter_calls: list[tuple[str, list[tuple[str, int, int]]]] = []
         self.delete_calls: list[list[str]] = []
         self.spec_calls: list[tuple[str, int, str, int | None]] = []
@@ -744,10 +753,32 @@ class FakeGroupAdmin:
         for request in requests:
             committed = self.committed.get(request.group_id, {})
             tps = [TopicPartition(t, p, o) for (t, p), o in sorted(committed.items())]
-            out[request.group_id] = self._future(
-                ConsumerGroupTopicPartitions(request.group_id, tps)
-            )
+            failure = self.committed_errors.get(request.group_id)
+            result = ConsumerGroupTopicPartitions(request.group_id, tps)
+            if self.offsets_delay is None:
+                out[request.group_id] = self._future(result, failure)
+            else:
+                out[request.group_id] = self._delayed(result, failure)
         return out
+
+    def _delayed(self, result: Any, error: BaseException | None) -> Future:
+        future: Future = Future()
+        with self._lock:
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+
+        def complete() -> None:
+            with self._lock:
+                self.in_flight -= 1
+            if error is not None:
+                future.set_exception(error)
+            else:
+                future.set_result(result)
+
+        timer = threading.Timer(self.offsets_delay or 0.0, complete)
+        timer.daemon = True
+        timer.start()
+        return future
 
     def alter_consumer_group_offsets(self, requests: list, **kwargs: Any):
         self.kwargs_seen.append(kwargs)
@@ -796,6 +827,7 @@ class FakeGroupAdmin:
         from confluent_kafka.admin import ListOffsetsResultInfo
 
         self.kwargs_seen.append(kwargs)
+        self.list_offsets_calls += 1
         out = {}
         for tp, spec in specs.items():
             key = (tp.topic, tp.partition)

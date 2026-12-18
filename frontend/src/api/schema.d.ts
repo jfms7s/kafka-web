@@ -164,6 +164,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/clusters/{name}/lag": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Cluster Lag
+         * @description Every group's total and per-topic lag, one batched end-offsets read; read-only.
+         */
+        get: operations["cluster_lag_api_clusters__name__lag_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/clusters/{name}/lag/offsets.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Cluster Offsets Csv
+         * @description One row per committed partition of every group, with the capture time; 422 over the cap.
+         */
+        get: operations["cluster_offsets_csv_api_clusters__name__lag_offsets_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/clusters/{name}/groups/{group}": {
         parameters: {
             query?: never;
@@ -489,6 +529,22 @@ export interface components {
             /** Offsets */
             offsets: components["schemas"]["OffsetView"][];
         };
+        /** GroupLagView */
+        GroupLagView: {
+            /** Group Id */
+            group_id: string;
+            /** State */
+            state: string;
+            /** Members */
+            members: number | null;
+            /** Total Lag */
+            total_lag: number | null;
+            /** Unknown Partitions */
+            unknown_partitions: number;
+            error: components["schemas"]["LagErrorView"] | null;
+            /** Topics */
+            topics: components["schemas"]["TopicLagView"][];
+        };
         /** GroupListView */
         GroupListView: {
             /** Groups */
@@ -515,6 +571,29 @@ export interface components {
             /** Key */
             key: string;
             value: components["schemas"]["DecodedView"];
+        };
+        /** LagErrorView */
+        LagErrorView: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /** LagOverviewView */
+        LagOverviewView: {
+            /**
+             * Captured At
+             * Format: date-time
+             */
+            captured_at: string;
+            /** Total Groups */
+            total_groups: number;
+            /** Included Groups */
+            included_groups: number;
+            /** Truncated */
+            truncated: boolean;
+            /** Groups */
+            groups: components["schemas"]["GroupLagView"][];
         };
         /** MemberView */
         MemberView: {
@@ -690,6 +769,17 @@ export interface components {
             replication_factor: number;
             /** Entries */
             entries: components["schemas"]["ConfigEntryView"][];
+        };
+        /** TopicLagView */
+        TopicLagView: {
+            /** Topic */
+            topic: string;
+            /** Partitions */
+            partitions: number;
+            /** Lag */
+            lag: number | null;
+            /** Unknown Partitions */
+            unknown_partitions: number;
         };
         /** TopicListView */
         TopicListView: {
@@ -1179,6 +1269,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CreatedGroupView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cluster_lag_api_clusters__name__lag_get: {
+        parameters: {
+            query?: {
+                filter?: string | null;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LagOverviewView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cluster_offsets_csv_api_clusters__name__lag_offsets_csv_get: {
+        parameters: {
+            query?: {
+                filter?: string | null;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

@@ -1,9 +1,14 @@
 """Consumer group endpoints."""
 
+import csv
+import io
+import re
+from collections.abc import Iterator
 from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Response
+from fastapi.responses import StreamingResponse
 
 from kafka_web.api.deps import (
     AdminDep,
@@ -17,11 +22,13 @@ from kafka_web.api.schemas import (
     CreateGroupRequest,
     GroupDetailView,
     GroupListView,
+    LagOverviewView,
     OffsetListView,
     ResetPreviewView,
     ResetRequest,
 )
 from kafka_web.services import groups as group_service
+from kafka_web.services.lag import LagOverview, lag_overview
 
 router = APIRouter()
 
@@ -32,6 +39,78 @@ def list_groups(
 ) -> GroupListView:
     return GroupListView.model_validate(
         {"groups": [asdict(g) for g in group_service.list_groups(admin, filter)]}
+    )
+
+
+# Not under /groups/...: a group may be named `lag`, which would clash with `/groups/{group}`.
+@router.get("/clusters/{name}/lag")
+def cluster_lag(
+    name: str, admin: AdminDep, filter: Annotated[str | None, Query()] = None
+) -> LagOverviewView:
+    """Every group's total and per-topic lag, one batched end-offsets read; read-only."""
+    overview = lag_overview(admin, filter)
+    return LagOverviewView.model_validate(
+        {
+            **asdict(overview),
+            "groups": [
+                {k: v for k, v in asdict(g).items() if k != "offsets"} for g in overview.groups
+            ],
+        }
+    )
+
+
+_FORMULA_STARTS = ("=", "+", "-", "@")
+_CSV_HEADER = ["group", "topic", "partition", "committed", "end", "lag", "captured_at", "error"]
+
+
+def _text_cell(value: str) -> str:
+    """A name safe to open in a spreadsheet: a leading formula character gets a `'` prefix."""
+    return f"'{value}" if value.startswith(_FORMULA_STARTS) else value
+
+
+def _number_cell(value: int | None) -> int | str:
+    return "" if value is None else value
+
+
+def _csv_rows(overview: LagOverview) -> Iterator[list[str | int]]:
+    captured = overview.captured_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    yield list(_CSV_HEADER)
+    for group in overview.groups:  # already sorted by group id, topic and partition
+        name = _text_cell(group.group_id)
+        if group.error is not None:
+            yield [name, "", "", "", "", "", captured, group.error.code]
+        for o in group.offsets:
+            yield [
+                name,
+                _text_cell(o.topic),
+                o.partition,
+                _number_cell(o.committed),
+                _number_cell(o.end),
+                _number_cell(o.lag),
+                captured,
+                "",
+            ]
+
+
+def _csv_stream(overview: LagOverview) -> Iterator[str]:
+    for row in _csv_rows(overview):
+        line = io.StringIO()
+        csv.writer(line).writerow(row)  # RFC 4180: quotes only where needed, CRLF line ends
+        yield line.getvalue()
+
+
+@router.get("/clusters/{name}/lag/offsets.csv")
+def cluster_offsets_csv(
+    name: str, admin: AdminDep, filter: Annotated[str | None, Query()] = None
+) -> StreamingResponse:
+    """One row per committed partition of every group, with the capture time; 422 over the cap."""
+    overview = lag_overview(admin, filter, refuse_over_cap=True)
+    stamp = overview.captured_at.strftime("%Y%m%dT%H%M%SZ")
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+    return StreamingResponse(
+        _csv_stream(overview),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}-offsets-{stamp}.csv"'},
     )
 
 

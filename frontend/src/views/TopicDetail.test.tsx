@@ -1,11 +1,39 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../components/Toasts'
 import { clusterView, type Schema } from '../test/api'
 import { TopicDetail } from './TopicDetail'
+
+const lagTopic = (topic: string, lag: number | null): Schema<'TopicLagView'> => ({
+  topic,
+  partitions: 2,
+  lag,
+  unknown_partitions: lag === null ? 2 : 0,
+})
+const group = (id: string, topics: Schema<'TopicLagView'>[]): Schema<'GroupLagView'> => ({
+  group_id: id,
+  state: 'stable',
+  members: 1,
+  total_lag: null,
+  unknown_partitions: 0,
+  error: null,
+  topics,
+})
+const lagOverview = {
+  captured_at: '2026-01-02T03:04:05Z',
+  total_groups: 4,
+  included_groups: 4,
+  truncated: false,
+  groups: [
+    group('small', [lagTopic('orders', 3)]),
+    group('other', [lagTopic('payments', 99)]),
+    group('unknown', [lagTopic('orders', null)]),
+    group('big', [lagTopic('payments', 1), lagTopic('orders', 1000)]),
+  ],
+} satisfies Schema<'LagOverviewView'>
 
 function Search() {
   return <output data-testid="search">{useLocation().search}</output>
@@ -14,13 +42,15 @@ function Search() {
 function setup(entry: string) {
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (request: Request) =>
-      new URL(request.url).pathname === '/api/clusters/dev'
+    vi.fn(async (request: Request) => {
+      const path = new URL(request.url).pathname
+      if (path === '/api/clusters/dev/lag') return Response.json(lagOverview)
+      return path === '/api/clusters/dev'
         ? Response.json(clusterView())
         : Response.json(
             { name: 't', replication_factor: 1, partitions: [], entries: [] } satisfies Schema<'TopicConfigView'>,
-          ),
-    ),
+          )
+    }),
   )
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
@@ -48,13 +78,14 @@ function setup(entry: string) {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('TopicDetail', () => {
-  it('shows the decoded topic name and the four tabs', () => {
+  it('shows the decoded topic name and the five tabs', () => {
     setup('/c/dev/topics/orders.v1_x-y')
 
     expect(screen.getByRole('heading', { name: 'orders.v1_x-y' })).toBeInTheDocument()
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual([
       'Messages',
       'Live',
+      'Consumers',
       'Config',
       'Publish',
     ])
@@ -93,5 +124,23 @@ describe('TopicDetail', () => {
 
     expect(screen.getByRole('tab', { name: 'Live' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('button', { name: 'Start' })).toBeInTheDocument()
+  })
+
+  it('lists only the groups consuming the topic on the Consumers tab, by lag', async () => {
+    setup('/c/dev/topics/orders?tab=consumers')
+
+    const link = await screen.findByRole('link', { name: 'big' })
+    expect(link).toHaveAttribute('href', '/c/dev/groups/big')
+    const rows = screen.getAllByRole('row').slice(1)
+    expect(rows.map((r) => within(r).getAllByRole('cell')[0].textContent)).toEqual(['big', 'small', 'unknown'])
+    expect(within(rows[0]).getByText('1,000')).toBeInTheDocument()
+    expect(within(rows[2]).getAllByRole('cell')[3]).toHaveTextContent('—')
+    expect(screen.queryByRole('link', { name: 'other' })).toBeNull()
+  })
+
+  it('says when no group consumes the topic', async () => {
+    setup('/c/dev/topics/nobody?tab=consumers')
+
+    expect(await screen.findByText(/No consumer group has committed offsets/)).toBeInTheDocument()
   })
 })

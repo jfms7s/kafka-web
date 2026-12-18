@@ -531,3 +531,130 @@ def test_a_connection_closed_twice_is_409_cluster_changed_for_every_route(
         assert response.status_code == 409
         assert response.json()["code"] == "cluster_changed"
     assert harness.admin.alter_calls == [] and harness.admin.delete_calls == []
+
+
+# --- cluster-wide lag overview -----------------------------------------------------------------
+
+LAG = "/api/clusters/dev/lag"
+CSV_HEADER = "group,topic,partition,committed,end,lag,captured_at,error"
+
+
+def csv_lines(response: Any) -> list[str]:
+    return response.text.split("\r\n")[:-1]  # the last element is the empty tail after the CRLF
+
+
+def test_lag_overview_json_shape(harness: Harness) -> None:
+    response = harness.client.get(LAG)
+
+    assert response.status_code == 200
+    body = response.json()
+    captured_at = body.pop("captured_at")
+    assert captured_at.endswith("Z")
+    assert body == {
+        "total_groups": 3,
+        "included_groups": 3,
+        "truncated": False,
+        "groups": [
+            {
+                "group_id": "Billing-batch",
+                "state": "empty",
+                "members": 0,
+                "total_lag": None,
+                "unknown_partitions": 0,
+                "error": None,
+                "topics": [],
+            },
+            {
+                "group_id": "audit",
+                "state": "empty",
+                "members": 0,
+                "total_lag": 14,
+                "unknown_partitions": 0,
+                "error": None,
+                "topics": [
+                    {"topic": "orders", "partitions": 2, "lag": 14, "unknown_partitions": 0}
+                ],
+            },
+            {
+                "group_id": "billing",
+                "state": "stable",
+                "members": 1,
+                "total_lag": 7,
+                "unknown_partitions": 0,
+                "error": None,
+                "topics": [{"topic": "orders", "partitions": 1, "lag": 7, "unknown_partitions": 0}],
+            },
+        ],
+    }
+    assert harness.admin.list_offsets_calls == 1
+
+
+def test_lag_overview_applies_the_filter(harness: Harness) -> None:
+    body = harness.client.get(LAG, params={"filter": "AUD"}).json()
+
+    assert [g["group_id"] for g in body["groups"]] == ["audit"]
+    assert body["total_groups"] == 1
+
+
+def test_offsets_csv_has_one_row_per_committed_partition(harness: Harness) -> None:
+    response = harness.client.get(f"{LAG}/offsets.csv")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    disposition = response.headers["content-disposition"]
+    assert disposition.startswith('attachment; filename="dev-offsets-')
+    assert disposition.endswith('Z.csv"')
+    lines = csv_lines(response)
+    assert lines[0] == CSV_HEADER
+    rows = [line.split(",") for line in lines[1:]]
+    assert [r[:6] for r in rows] == [
+        ["audit", "orders", "0", "1", "10", "9"],
+        ["audit", "orders", "1", "1", "6", "5"],
+        ["billing", "orders", "0", "3", "10", "7"],
+    ]
+    assert len({r[6] for r in rows}) == 1
+    stamp = disposition.split("-offsets-")[1].removesuffix('.csv"')
+    assert rows[0][6].replace("-", "").replace(":", "").split(".")[0] + "Z" == stamp
+    assert all(r[7] == "" for r in rows)
+
+
+def test_offsets_csv_failed_group_gets_one_row_with_the_error_code(harness: Harness) -> None:
+    harness.admin.committed_errors["audit"] = kafka_exc(KafkaError.GROUP_AUTHORIZATION_FAILED)
+
+    lines = csv_lines(harness.client.get(f"{LAG}/offsets.csv"))
+
+    failed = lines[1].split(",")
+    assert failed[:6] == ["audit", "", "", "", "", ""]
+    assert failed[6].endswith("Z")
+    assert failed[7] == "authorization_failed"
+    assert lines[2].startswith("billing,orders,0,3,10,7,")
+    assert len(lines) == 3
+
+
+def test_offsets_csv_escapes_formulas_and_quotes(harness: Harness) -> None:
+    harness.admin.listings.append(group_listing('=SUM(A1),"x"'))
+    harness.admin.committed['=SUM(A1),"x"'] = {("+topic", 0): 1}
+    harness.admin.latest[("+topic", 0)] = 2
+
+    lines = csv_lines(harness.client.get(f"{LAG}/offsets.csv"))
+
+    assert lines[1].startswith('"\'=SUM(A1),""x""","\'+topic",0,1,2,') is False
+    assert lines[1].startswith('"\'=SUM(A1),""x""",\'+topic,0,1,2,')
+
+
+def test_offsets_csv_over_the_cap_is_422_on_the_filter(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("kafka_web.services.lag.MAX_GROUPS", 2)
+
+    response = harness.client.get(f"{LAG}/offsets.csv")
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "too_many_groups"
+    assert response.json()["field"] == "filter"
+    assert harness.client.get(LAG).json()["truncated"] is True
+
+
+def test_lag_overview_works_on_a_read_only_cluster(harness: Harness) -> None:
+    assert harness.client.get("/api/clusters/prd/lag").status_code == 200
+    assert harness.client.get("/api/clusters/prd/lag/offsets.csv").status_code == 200
