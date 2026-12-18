@@ -3,6 +3,7 @@ import json
 import logging
 import queue
 import threading
+import time
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -512,6 +513,95 @@ def test_the_client_dropping_mid_send_stops_the_worker(monkeypatch: pytest.Monke
 
     assert end is CLIENT_GONE
     assert stop.is_set()
+
+
+def test_a_client_that_never_reads_is_treated_as_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Ws:
+        async def receive(self) -> Any:
+            await asyncio.Event().wait()
+
+        async def send_text(self, text: str) -> None:
+            await asyncio.Event().wait()  # the socket stays open but nothing is accepted
+
+    monkeypatch.setattr(search_api, "SEND_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(search_api, "_match_frames", lambda matches: ["frame"])
+    worker = _worker(started=True, alive=True)
+    worker.matches = queue.SimpleQueue()
+    stop = worker.stop_event
+
+    end = asyncio.run(
+        asyncio.wait_for(search_api._pump(Ws(), worker, stop), 5)  # type: ignore[arg-type]
+    )
+
+    assert end is CLIENT_GONE
+    assert stop.is_set()
+
+
+def test_the_pump_does_not_spin_while_a_stopped_worker_lingers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Ws:
+        async def receive(self) -> Any:
+            return {"type": "websocket.disconnect"}  # the client is gone from the start
+
+    drains = 0
+
+    def match_frames(matches: Any) -> list[str]:
+        nonlocal drains
+        drains += 1
+        return []
+
+    monkeypatch.setattr(search_api, "_match_frames", match_frames)
+    monkeypatch.setattr(search_api, "FLUSH_INTERVAL_S", 0.05)
+    worker = _worker(started=True)
+    worker.matches = queue.SimpleQueue()
+    lingering_until = time.monotonic() + 0.4  # the worker needs a poll slice to notice the stop
+    worker.is_alive = lambda: time.monotonic() < lingering_until
+    worker.error = None
+    worker.reason = "cancelled"
+    worker.progress = SimpleNamespace(scanned=0, matched=0)
+
+    end = asyncio.run(search_api._pump(Ws(), worker, worker.stop_event))  # type: ignore[arg-type]
+
+    assert end is CLIENT_GONE
+    assert drains <= 20  # ~0.4 s / 0.05 s per turn; a spinning loop drains thousands of times
+
+
+def test_a_lingering_worker_keeps_its_slot_until_its_thread_exits() -> None:
+    async def scenario() -> list[int]:
+        state = SimpleNamespace(active_searches=0)
+        slot = search_api._Slot(state, asyncio.get_running_loop())
+        seen = [state.active_searches]
+        exit_thread = threading.Event()
+        thread = threading.Thread(
+            target=lambda: (exit_thread.wait(), slot.release_from_thread()), daemon=True
+        )
+        thread.start()
+        worker = SimpleNamespace(is_alive=thread.is_alive)
+
+        slot.settle(worker)  # the handler is done, the worker is not
+        seen.append(state.active_searches)
+        exit_thread.set()
+        thread.join()
+        await asyncio.sleep(0)
+        seen.append(state.active_searches)
+        slot.settle(worker)  # releasing twice is harmless
+        seen.append(state.active_searches)
+        return seen
+
+    assert asyncio.run(scenario()) == [1, 1, 0, 0]
+
+
+def test_a_slot_is_released_at_once_when_no_worker_runs() -> None:
+    state = SimpleNamespace(active_searches=0)
+
+    async def scenario() -> None:
+        slot = search_api._Slot(state, asyncio.get_running_loop())
+        slot.settle(None)
+
+    asyncio.run(scenario())
+
+    assert state.active_searches == 0
 
 
 class _Receiver:

@@ -3,9 +3,9 @@
 A `SearchWorker` thread owns a throwaway-group consumer (`assign()` only: never subscribes, never
 commits, so a search leaves no consumer group behind) and reads the requested range in batches
 (`kafka/consumer.receive_batch`). The predicate runs on the raw bytes of each message; only the
-matches are decoded (`to_message_view`) and truncated, by whoever drains `matches`. The range is
-fixed when the search starts (high watermarks, or the offsets `end_timestamp` resolves to), so a
-search always ends: it never follows new messages. Search terms are never logged.
+matches are truncated (when queued) and decoded (`to_message_view`, by whoever drains `matches`).
+The range is fixed when the search starts (high watermarks, or the offsets `end_timestamp`
+resolves to), so a search always ends: it never follows new messages. Search terms are never logged.
 """
 
 import contextlib
@@ -110,18 +110,22 @@ def truncate_bytes(raw: bytes, limit: int = FIELD_MAX_BYTES) -> bytes:
     """`raw` cut to at most `limit` bytes, never inside a UTF-8 sequence."""
     if len(raw) <= limit:
         return raw
-    cut = limit
-    while cut > 0 and (raw[cut] & 0xC0) == 0x80:  # raw[cut] would be a continuation byte
-        cut -= 1
-    return raw[:cut]
+    for back in range(4):  # a UTF-8 sequence is at most 4 bytes: look back no further
+        cut = limit - back
+        if cut <= 0 or (raw[cut] & 0xC0) != 0x80:  # raw[cut] would start a character
+            return raw[:cut]
+    return raw[:limit]  # not text (no boundary within reach): cut at the limit
 
 
-class _TruncatedMessage:
+class TruncatedMessage:
     """A message whose key, value and header values are cut to `FIELD_MAX_BYTES`; records the
-    original lengths of what it cut in `truncated`."""
+    original lengths of what it cut in `truncated`. Holds no reference to the original message,
+    so a queued match costs at most 64 KiB per field."""
 
     def __init__(self, msg: Message):
-        self._msg = msg
+        self._partition = msg.partition()
+        self._offset = msg.offset()
+        self._timestamp = msg.timestamp()
         self.truncated: dict[str, Any] = {}
         self._key = self._cut(msg.key(), "key")
         self._value = self._cut(msg.value(), "value")
@@ -144,13 +148,13 @@ class _TruncatedMessage:
         return raw
 
     def partition(self) -> int | None:
-        return self._msg.partition()
+        return self._partition
 
     def offset(self) -> int | None:
-        return self._msg.offset()
+        return self._offset
 
     def timestamp(self) -> tuple[int, int]:
-        return self._msg.timestamp()
+        return self._timestamp
 
     def key(self) -> bytes | None:
         return self._key
@@ -162,11 +166,21 @@ class _TruncatedMessage:
         return self._headers
 
 
+def truncate_match(msg: Message) -> TruncatedMessage:
+    """`msg` with its fields cut to 64 KiB (what the worker queues for a match)."""
+    return TruncatedMessage(msg)
+
+
+def match_view(cut: TruncatedMessage) -> tuple[MessageView, dict[str, Any] | None]:
+    """The decoded view of a queued match, and the original byte lengths of the fields that were
+    cut (None when nothing was)."""
+    return to_message_view(cut), cut.truncated or None
+
+
 def build_match(msg: Message) -> tuple[MessageView, dict[str, Any] | None]:
     """The decoded view of a matching message with its fields cut to 64 KiB, and the original
     byte lengths of the fields that were cut (None when nothing was)."""
-    cut = _TruncatedMessage(msg)
-    return to_message_view(cut), cut.truncated or None
+    return match_view(truncate_match(msg))
 
 
 # --- worker ------------------------------------------------------------------------------------
@@ -209,7 +223,7 @@ class SearchProgress:
 class SearchWorker(threading.Thread):
     """Scans one topic range; afterwards `reason` says why it stopped, or `error` why it died.
 
-    Matching raw messages are put on `matches` as they are found.
+    Matches are put on `matches` as they are found, already cut to 64 KiB per field.
     """
 
     def __init__(
@@ -222,8 +236,10 @@ class SearchWorker(threading.Thread):
         stop: threading.Event,
         consumer_factory: Callable[[dict[str, Any]], Consumer] = Consumer,
         clock: Callable[[], float] = time.monotonic,
+        on_exit: Callable[[], None] | None = None,
     ):
         super().__init__(name=f"kafka-web-search-{topic}", daemon=True)
+        self._on_exit = on_exit  # called on this thread as the last thing `run` does
         self._client_config = client_config
         self._admin = admin
         self._topic = topic
@@ -232,12 +248,20 @@ class SearchWorker(threading.Thread):
         self.stop_event = stop
         self._consumer_factory = consumer_factory
         self.clock = clock
-        self.matches: queue.SimpleQueue[Message] = queue.SimpleQueue()
+        self.matches: queue.SimpleQueue[TruncatedMessage] = queue.SimpleQueue()
         self.progress = SearchProgress(clock)
         self.reason: EndReason | None = None
         self.error: AppError | None = None
 
     def run(self) -> None:
+        try:
+            self._work()
+        finally:
+            if self._on_exit is not None:
+                with contextlib.suppress(Exception):
+                    self._on_exit()
+
+    def _work(self) -> None:
         conf = search_consumer_config(self._client_config)
         try:
             consumer = mapped_kafka_call(lambda: self._consumer_factory(conf))
@@ -368,5 +392,5 @@ class SearchWorker(threading.Thread):
         if not self._predicate(msg):
             return False
         progress.matched += 1
-        self.matches.put(msg)
+        self.matches.put(truncate_match(msg))
         return progress.matched >= self._params.max_matches

@@ -19,8 +19,8 @@ import json
 import logging
 import queue
 import threading
+from typing import Any
 
-from confluent_kafka import Message
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
@@ -51,8 +51,9 @@ from kafka_web.services.search import (
     POLL_SLICE_S,
     Predicate,
     SearchWorker,
-    build_match,
+    TruncatedMessage,
     compile_predicate,
+    match_view,
 )
 from kafka_web.services.stream import SETUP_SLICE_S
 
@@ -66,10 +67,41 @@ BATCH_SIZE = 50  # most matches turned into frames per loop turn
 # A worker notices a stop within one poll slice or one setup slice; the margin covers closing the
 # consumer and thread scheduling.
 JOIN_TIMEOUT_S = max(POLL_SLICE_S, SETUP_SLICE_S) + 2.0
+# A client that keeps the socket open but never reads would block a send for ever; past this it is
+# treated as gone.
+SEND_TIMEOUT_S = 10.0
 
 
 class _ClientGone(Exception):
     """The client disconnected before sending its request."""
+
+
+class _Slot:
+    """One of the `MAX_CONCURRENT_SEARCHES`, taken on creation and released once, on the loop.
+
+    A worker that outlives its handler (it ignored the stop for longer than `JOIN_TIMEOUT_S`) keeps
+    the slot until its thread exits: `release_from_thread` is the worker's `on_exit`.
+    """
+
+    def __init__(self, state: Any, loop: asyncio.AbstractEventLoop):
+        self._state = state
+        self._loop = loop
+        self._held = True
+        state.active_searches += 1
+
+    def release(self) -> None:
+        if self._held:
+            self._held = False
+            self._state.active_searches -= 1
+
+    def release_from_thread(self) -> None:
+        with contextlib.suppress(RuntimeError):  # the loop is closed: the app is going away
+            self._loop.call_soon_threadsafe(self.release)
+
+    def settle(self, worker: SearchWorker | None) -> None:
+        """The handler is done: release now unless the worker thread still runs and will do it."""
+        if worker is None or not worker.is_alive():
+            self.release()
 
 
 async def _read_request(ws: WebSocket) -> tuple[SearchRequest, Predicate]:
@@ -130,8 +162,9 @@ async def search(ws: WebSocket, name: str, topic: str) -> None:
     except AppError as exc:
         await finish(ws, error_end(exc, CLOSE_POLICY))
         return
-    # No await between the check above and the increment: the slot is taken atomically.
-    ws.app.state.active_searches += 1
+    # No await between the check above and taking the slot: it is taken atomically.
+    slot = _Slot(ws.app.state, asyncio.get_running_loop())
+    worker = None
     try:
         # Connects if needed: 404/409/502/504.
         try:
@@ -148,10 +181,11 @@ async def search(ws: WebSocket, name: str, topic: str) -> None:
             threading.Event(),
             consumer_factory=ws.app.state.consumer_factory,
             clock=ws.app.state.search_clock,
+            on_exit=slot.release_from_thread,
         )
         end = await _run(ws, registry, name, worker)
     finally:
-        ws.app.state.active_searches -= 1
+        slot.settle(worker)
     await finish(ws, end)
 
 
@@ -176,15 +210,15 @@ async def _run(ws: WebSocket, registry: ConnectionRegistry, name: str, worker: S
             registry.unregister_stream(name, stop)
 
 
-def _match_frames(matches: queue.SimpleQueue[Message]) -> list[str]:
+def _match_frames(matches: queue.SimpleQueue[TruncatedMessage]) -> list[str]:
     """Up to BATCH_SIZE queued matches as JSON text frames. Blocking CPU work: runs in a thread."""
     frames = []
     for _ in range(BATCH_SIZE):
         try:
-            msg = matches.get_nowait()
+            cut = matches.get_nowait()
         except queue.Empty:
             break
-        view, truncated = build_match(msg)
+        view, truncated = match_view(cut)
         frames.append(
             f'{{"type":"match","message":{view.model_dump_json()},'
             f'"truncated":{json.dumps(truncated) if truncated else "null"}}}'
@@ -208,6 +242,19 @@ def _progress_frame(worker: SearchWorker) -> str:
     )
 
 
+async def _send(ws: WebSocket, text: str) -> None:
+    await asyncio.wait_for(ws.send_text(text), SEND_TIMEOUT_S)
+
+
+async def _wait_a_turn(receiver: "asyncio.Task[str]") -> None:
+    """Pause one flush interval; a client message ends the pause early, until the receiver is done
+    (then waiting on it would return at once and spin)."""
+    if receiver.done():
+        await asyncio.sleep(FLUSH_INTERVAL_S)
+    else:
+        await asyncio.wait([receiver], timeout=FLUSH_INTERVAL_S)
+
+
 async def _pump(ws: WebSocket, worker: SearchWorker, stop: threading.Event) -> End:
     receiver = asyncio.create_task(_receive(ws, stop))
     loop = asyncio.get_running_loop()
@@ -217,16 +264,16 @@ async def _pump(ws: WebSocket, worker: SearchWorker, stop: threading.Event) -> E
             alive = worker.is_alive()  # before draining: a dead worker's queue is final
             frames = await asyncio.to_thread(_match_frames, worker.matches)
             for text in frames:
-                await ws.send_text(text)
+                await _send(ws, text)
             if not alive and not frames:
                 break
             if alive and loop.time() - last_progress >= PROGRESS_INTERVAL_S:
                 last_progress = loop.time()
-                await ws.send_text(_progress_frame(worker))
+                await _send(ws, _progress_frame(worker))
             if len(frames) < BATCH_SIZE:  # a full batch is drained again right away
-                await asyncio.wait([receiver], timeout=FLUSH_INTERVAL_S)
+                await _wait_a_turn(receiver)
         return _final(worker, receiver)
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, TimeoutError):  # TimeoutError: a send the client never read
         stop.set()
         return CLIENT_GONE
     finally:

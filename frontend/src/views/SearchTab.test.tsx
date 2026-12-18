@@ -123,6 +123,20 @@ describe('SearchTab', () => {
     expect(searchButton()).toBeEnabled()
   })
 
+  it('a Cancel clicked while the socket is connecting stops the search once it opens', async () => {
+    const { user } = setup()
+    await user.type(screen.getByLabelText('Needle'), 'boom')
+    await user.click(searchButton())
+
+    await user.click(cancelButton())
+    expect(socket().sent).toEqual([])
+    socket().open()
+
+    expect(socket().sent).toHaveLength(2)
+    expect(JSON.parse(socket().sent[0]).predicate.needle).toBe('boom')
+    expect(socket().sent[1]).toBe('stop')
+  })
+
   it.each([
     ['end_of_range', 'Reached the end of the range.'],
     ['max_scanned', 'Stopped at the 1,000,000-message cap; narrow the time range to scan the rest.'],

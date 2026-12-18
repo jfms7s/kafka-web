@@ -14,6 +14,7 @@ from kafka_web.services.search import (
     SearchWorker,
     build_match,
     compile_predicate,
+    match_view,
     truncate_bytes,
 )
 from tests.fakes import FakeClock, FakeConsumer, FakeMessage, FakeOffsetsAdmin, eof
@@ -95,6 +96,25 @@ def test_truncate_never_cuts_inside_a_utf8_sequence() -> None:
         cut = truncate_bytes(raw, limit)
         assert len(cut) <= limit
         cut.decode("utf-8")  # raises on a split sequence
+
+
+def test_truncate_backs_off_at_most_three_bytes_on_binary_data() -> None:
+    raw = b"\x80" * 100  # no UTF-8 boundary anywhere
+    assert truncate_bytes(raw, 10) == raw[:10]
+    assert truncate_bytes(b"a" * 9 + "😀".encode() + b"z", 11) == b"a" * 9  # 2 bytes back
+
+
+def test_a_queued_match_holds_only_the_cut_fields() -> None:
+    big = b"v" * (1024 * 1024)
+    scan = Scan(request(), [FakeMessage(offset=0, key=b"k", value=b"hit" + big)], marks={0: (0, 1)})
+
+    [queued] = [scan.worker.matches.get_nowait()]
+    view, truncated = match_view(queued)
+
+    assert len(queued.value() or b"") == FIELD_MAX_BYTES
+    assert truncated == {"value": 3 + len(big)}
+    assert (queued.partition(), queued.offset()) == (0, 0)
+    assert view.value.data is not None and len(view.value.data) == FIELD_MAX_BYTES
 
 
 def test_build_match_truncates_every_field_and_reports_original_lengths() -> None:

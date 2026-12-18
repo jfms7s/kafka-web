@@ -64,6 +64,7 @@ export function useSearch(cluster: string, topic: string) {
   const [end, setEnd] = useState<SearchEnd | null>(null)
   const [error, setError] = useState<SearchError | null>(null)
   const socket = useRef<WebSocket | null>(null)
+  const stopOnOpen = useRef(false) // Cancel was clicked while the socket was still connecting
 
   const reset = useCallback((next: boolean) => {
     setMatches([])
@@ -76,6 +77,7 @@ export function useSearch(cluster: string, topic: string) {
   const stop = useCallback(() => {
     const ws = socket.current
     if (ws?.readyState === WebSocket.OPEN) ws.send('stop')
+    else if (ws?.readyState === WebSocket.CONNECTING) stopOnOpen.current = true
   }, [])
 
   const start = useCallback(
@@ -84,10 +86,14 @@ export function useSearch(cluster: string, topic: string) {
       reset(true)
       const ws = new WebSocket(topicSocketUrl(cluster, topic, 'search'))
       socket.current = ws
+      stopOnOpen.current = false
       const firstPositions = new Map<number, number>()
       let ended = false // a final end/error/closed frame arrived; the close that follows is expected
 
-      ws.onopen = () => ws.send(JSON.stringify(request))
+      ws.onopen = () => {
+        ws.send(JSON.stringify(request))
+        if (stopOnOpen.current) ws.send('stop') // the server then ends with `cancelled`
+      }
       ws.onmessage = (event: MessageEvent<string>) => {
         const frame = JSON.parse(event.data) as Frame
         switch (frame.type) {
