@@ -28,14 +28,14 @@ def receives(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     would have polled the idle topic once per slice, SNAPSHOT_TIMEOUT_S / POLL_SLICE_S times.
     """
     log: list[int] = []
-    receive = consume._receive
+    receive = consume.receive_batch
 
     def recording(*args: Any, **kwargs: Any) -> list[Any]:
         batch = receive(*args, **kwargs)
         log.append(len(batch))
         return batch
 
-    monkeypatch.setattr(consume, "_receive", recording)
+    monkeypatch.setattr(consume, "receive_batch", recording)
     return log
 
 

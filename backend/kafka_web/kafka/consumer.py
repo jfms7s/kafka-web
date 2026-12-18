@@ -1,15 +1,17 @@
-"""The throwaway assign-only consumer toolkit shared by snapshot reads and the live stream.
+"""The throwaway assign-only consumer toolkit shared by snapshot reads, search and the live stream.
 
-Snapshot (`services/consume.py`) and live stream (`services/stream.py`) each own a short-lived
-consumer that uses `assign()` only: it never subscribes, never commits and never joins a group.
-This module holds what both need to set one up: the start-position rules, the setup deadline and
-the metadata, watermark (through the admin client) and offsets-for-times calls.
+Snapshot (`services/consume.py`), search (`services/search.py`) and live stream
+(`services/stream.py`) each own a short-lived consumer that uses `assign()` only: it never
+subscribes, never commits and never joins a group. This module holds what they need to set one up:
+the start-position rules, the setup deadline and the metadata, watermark (through the admin client)
+and offsets-for-times calls. Snapshot and search also share the batched read loop pieces
+(`receive_batch`, `track`).
 """
 
 from collections.abc import Callable
 from typing import Protocol
 
-from confluent_kafka import Consumer, IsolationLevel, TopicPartition
+from confluent_kafka import Consumer, IsolationLevel, KafkaError, Message, TopicPartition
 from confluent_kafka.admin import AdminClient, OffsetSpec
 
 from kafka_web.errors import AppError, KafkaTimeout, NotFound, ValidationFailed
@@ -136,3 +138,41 @@ def lookup_timestamp_offsets(
         if tp.error is not None:
             raise map_kafka_exception(tp.error)
     return {tp.partition: tp.offset for tp in answered}
+
+
+def receive_batch(consumer: Consumer, wait: float, batch: int) -> list[Message]:
+    """The next messages: one blocking `poll()`, then what is already queued, up to `batch`.
+
+    `consume()` returns only when the batch is full or its timeout expires, never on a partition
+    EOF, so a read that ends short of `batch` would wait out the whole slice. `poll()` returns on
+    the first event (EOF included); the rest is taken without waiting.
+    """
+    first = mapped_kafka_call(lambda: consumer.poll(wait))
+    if first is None:
+        return []
+    received = [first]
+    if batch > 1:
+        received += mapped_kafka_call(lambda: consumer.consume(num_messages=batch - 1, timeout=0))
+    return received
+
+
+def track(msg: Message, positions: dict[int, int], ends: dict[int, int]) -> bool:
+    """Advance `positions` for one received event; True when `msg` is a message inside the range.
+
+    A partition EOF moves its position to the end: offsets that are never delivered as messages
+    (transaction markers, compaction gaps) would otherwise stall the read. Any other error raises
+    its mapped exception.
+    """
+    partition = msg.partition()
+    err = msg.error()
+    if err is not None:
+        if err.code() != KafkaError._PARTITION_EOF:
+            raise map_kafka_exception(err)
+        if partition in ends:
+            positions[partition] = max(positions[partition], ends[partition])
+        return False
+    offset = msg.offset()
+    if partition not in ends:
+        return False
+    positions[partition] = max(positions[partition], offset + 1)
+    return offset < ends[partition]

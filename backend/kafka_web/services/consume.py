@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from confluent_kafka import Consumer, KafkaError, Message, TopicPartition
+from confluent_kafka import Consumer, Message, TopicPartition
 from confluent_kafka.admin import AdminClient
 
 from kafka_web.api.schemas.messages import MessageView, SnapshotRequest
@@ -22,9 +22,11 @@ from kafka_web.kafka.consumer import (
     fetch_watermarks,
     lookup_timestamp_offsets,
     partition_ids,
+    receive_batch,
+    track,
     validate_start,
 )
-from kafka_web.kafka.errors import map_kafka_exception, mapped_kafka_call
+from kafka_web.kafka.errors import mapped_kafka_call
 from kafka_web.services.decode import to_message_view
 from kafka_web.services.offsets import (
     end_offsets,
@@ -38,22 +40,6 @@ BATCH_SIZE = 500  # most messages one loop turn takes (one `poll()`, then one `c
 logger = logging.getLogger(__name__)
 
 
-def _receive(consumer: Consumer, wait: float, batch: int) -> list[Message]:
-    """The next messages: one blocking `poll()`, then what is already queued, up to `batch`.
-
-    `consume()` returns only when the batch is full or its timeout expires, never on a partition
-    EOF, so a read that ends short of `batch` would wait out the whole slice. `poll()` returns on
-    the first event (EOF included); the rest is taken without waiting.
-    """
-    first = mapped_kafka_call(lambda: consumer.poll(wait))
-    if first is None:
-        return []
-    received = [first]
-    if batch > 1:
-        received += mapped_kafka_call(lambda: consumer.consume(num_messages=batch - 1, timeout=0))
-    return received
-
-
 def _take(
     msg: Message,
     positions: dict[int, int],
@@ -61,21 +47,7 @@ def _take(
     collected: list[MessageView],
 ) -> None:
     """Advance `positions` for one received message and collect it if it is inside the snapshot."""
-    partition = msg.partition()
-    err = msg.error()
-    if err is not None:
-        if err.code() != KafkaError._PARTITION_EOF:
-            raise map_kafka_exception(err)
-        # EOF: the partition's log is fully read. Offsets that are never delivered as
-        # messages (transaction markers, compaction gaps) would otherwise stall us.
-        if partition in ends:
-            positions[partition] = max(positions[partition], ends[partition])
-        return
-    offset = msg.offset()
-    if partition not in ends:
-        return
-    positions[partition] = max(positions[partition], offset + 1)
-    if offset < ends[partition]:
+    if track(msg, positions, ends):
         collected.append(to_message_view(msg))
 
 
@@ -96,7 +68,7 @@ def _poll_until_done(
             break
         # Never ask for more than the cap still allows, so a batch can't overshoot `limit`.
         batch = BATCH_SIZE if limit is None else min(limit - len(collected), BATCH_SIZE)
-        for msg in _receive(consumer, min(POLL_SLICE_S, remaining), batch):
+        for msg in receive_batch(consumer, min(POLL_SLICE_S, remaining), batch):
             _take(msg, positions, ends, collected)
     return collected
 
