@@ -78,13 +78,14 @@ function setup(entry: string) {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('TopicDetail', () => {
-  it('shows the decoded topic name and the five tabs', () => {
+  it('shows the decoded topic name and the six tabs', () => {
     setup('/c/dev/topics/orders.v1_x-y')
 
     expect(screen.getByRole('heading', { name: 'orders.v1_x-y' })).toBeInTheDocument()
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual([
       'Messages',
       'Live',
+      'Search',
       'Consumers',
       'Config',
       'Publish',

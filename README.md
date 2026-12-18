@@ -7,6 +7,13 @@ can be open at once, each in its own browser tab.
 - Topics: list, filter, config (human-readable sizes and durations), partition/replica/ISR summary.
 - Messages: snapshot consume (earliest / latest / offset / timestamp), live stream over a WebSocket,
   single publish and bulk publish (CSV or JSON file). Text, JSON and binary (base64) payloads.
+- Search: a topic's **Search** tab scans the whole topic (or one partition, from earliest, an offset
+  or a timestamp, optionally up to an end time) for messages whose key equals or contains, value
+  contains, or header `name` equals a text (case-sensitive, on the raw bytes). It streams matches
+  and progress over a WebSocket and stops at the end of the range or at a cap: by default 1,000,000
+  messages scanned, 60 s or 200 matches (at most 10,000,000, 300 s and 1,000), the same on every
+  cluster. Key, value and header values over 64 KiB are cut in the results and marked. At most two
+  searches run at once; a search never follows new messages (that is the live stream).
 - Consumer groups: list, members, committed offsets and lag, create, delete, and reset offsets of
   one topic, on all or chosen partitions, to earliest, latest, a timestamp, an explicit offset per
   partition or a shift by N. A reset is previewed first (`POST .../reset/preview`): targets outside

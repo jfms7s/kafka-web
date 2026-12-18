@@ -879,6 +879,134 @@ export interface components {
             /** Partition */
             partition?: number | null;
         };
+        /** SearchPredicate */
+        SearchPredicate: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "key_equals" | "key_contains" | "value_contains" | "header_equals";
+            /** Needle */
+            needle: string;
+            /**
+             * Header
+             * @default null
+             */
+            header: string | null;
+        };
+        /**
+         * SearchRequest
+         * @description The first client text frame. A search always ends: it never follows new messages.
+         */
+        SearchRequest: {
+            predicate: components["schemas"]["SearchPredicate"];
+            /**
+             * Start
+             * @default earliest
+             * @enum {string}
+             */
+            start: "earliest" | "timestamp" | "offset";
+            /** Offset */
+            offset?: number | null;
+            /** Timestamp */
+            timestamp?: number | null;
+            /** End Timestamp */
+            end_timestamp?: number | null;
+            /** Partition */
+            partition?: number | null;
+            /**
+             * Max Scanned
+             * @default 1000000
+             */
+            max_scanned: number;
+            /**
+             * Max Seconds
+             * @default 60
+             */
+            max_seconds: number;
+            /**
+             * Max Matches
+             * @default 200
+             */
+            max_matches: number;
+        };
+        /**
+         * TruncatedView
+         * @description Original byte lengths of the fields cut to 64 KiB; absent fields were sent whole.
+         */
+        TruncatedView: {
+            /**
+             * Key
+             * @default null
+             */
+            key: number | null;
+            /**
+             * Value
+             * @default null
+             */
+            value: number | null;
+            /**
+             * Headers
+             * @default null
+             */
+            headers: {
+                [key: string]: number;
+            } | null;
+        };
+        /** MatchFrameView */
+        MatchFrameView: {
+            /**
+             * Type
+             * @constant
+             */
+            type: "match";
+            message: components["schemas"]["MessageView"];
+            truncated: components["schemas"]["TruncatedView"] | null;
+        };
+        /** PartitionProgressView */
+        PartitionProgressView: {
+            /** Partition */
+            partition: number;
+            /** Position */
+            position: number;
+            /** End */
+            end: number;
+        };
+        /** ProgressFrameView */
+        ProgressFrameView: {
+            /**
+             * Type
+             * @constant
+             */
+            type: "progress";
+            /** Scanned */
+            scanned: number;
+            /** Matched */
+            matched: number;
+            /** Elapsed Ms */
+            elapsed_ms: number;
+            /** Rate */
+            rate: number;
+            /** Partitions */
+            partitions: components["schemas"]["PartitionProgressView"][];
+        };
+        /** EndFrameView */
+        EndFrameView: {
+            /**
+             * Type
+             * @constant
+             */
+            type: "end";
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "end_of_range" | "max_scanned" | "max_seconds" | "max_matches" | "cancelled";
+            /** Scanned */
+            scanned: number;
+            /** Matched */
+            matched: number;
+        };
     };
     responses: never;
     parameters: never;
