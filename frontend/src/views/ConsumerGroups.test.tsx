@@ -18,10 +18,29 @@ const topics = [
   { name: 'payments', partitions: 1, replication_factor: 1, internal: false },
 ] satisfies Schema<'TopicSummaryView'>[]
 
+const overview = (overrides: Partial<Schema<'LagOverviewView'>> = {}) =>
+  ({
+    captured_at: '2026-01-02T03:04:05Z',
+    total_groups: 3,
+    included_groups: 3,
+    truncated: false,
+    groups: [
+      { group_id: 'billing', state: 'stable', members: 2, total_lag: 5, unknown_partitions: 0, error: null, topics: [] },
+      { group_id: 'Audit-Batch', state: 'empty', members: null, total_lag: null, unknown_partitions: 1, error: null, topics: [] },
+      { group_id: 'audit', state: 'empty', members: 0, total_lag: 1200, unknown_partitions: 0, error: null, topics: [] },
+    ],
+    ...overrides,
+  }) satisfies Schema<'LagOverviewView'>
+
 type Handler = (request: Request) => Response | Promise<Response>
 let fetchMock: ReturnType<typeof vi.fn<(request: Request) => Promise<Response>>>
 
-function setup({ readOnly = false, create }: { readOnly?: boolean; create?: Handler } = {}) {
+function setup({
+  readOnly = false,
+  create,
+  lag = () => Response.json(overview()),
+  csv = () => new Response('group\n', { headers: { 'Content-Disposition': 'attachment; filename="dev-offsets.csv"' } }),
+}: { readOnly?: boolean; create?: Handler; lag?: Handler; csv?: Handler } = {}) {
   fetchMock = vi.fn(async (request: Request) => {
     const path = new URL(request.url).pathname
     if (path === '/api/clusters/dev') return Response.json(clusterView({ read_only: readOnly }))
@@ -33,6 +52,8 @@ function setup({ readOnly = false, create }: { readOnly?: boolean; create?: Hand
       const created = { group_id: 'fresh' } satisfies Schema<'CreatedGroupView'>
       return (await create?.(request)) ?? Response.json(created, { status: 201 })
     }
+    if (path === '/api/clusters/dev/lag') return lag(request)
+    if (path === '/api/clusters/dev/lag/offsets.csv') return csv(request)
     return new Response('unexpected', { status: 500 })
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -217,5 +238,93 @@ describe('ConsumerGroups create', () => {
 
     expect(screen.getByRole('button', { name: 'Create group' })).toBeDisabled()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Create group' })).toBeEnabled())
+  })
+})
+
+describe('ConsumerGroups lag', () => {
+  it('loads lag only on click and shows Members and Lag columns', async () => {
+    const user = setup()
+    await screen.findByRole('link', { name: 'billing' })
+    expect(screen.queryByRole('columnheader', { name: /Lag/ })).toBeNull()
+    expect(fetchMock.mock.calls.some(([r]) => r.url.includes('/lag'))).toBe(false)
+
+    await user.type(screen.getByRole('searchbox', { name: 'Filter groups' }), 'audit')
+    await user.click(screen.getByRole('button', { name: 'Load lag' }))
+
+    expect(await screen.findByRole('button', { name: 'Refresh lag' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Members' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: /Lag/ })).toBeInTheDocument()
+    const sent = fetchMock.mock.calls.map(([r]) => new URL(r.url)).find((u) => u.pathname.endsWith('/lag'))
+    expect(sent?.searchParams.get('filter')).toBe('audit')
+    expect(screen.getByText(/Lag at \d\d:\d\d:\d\d/)).toBeInTheDocument()
+  })
+
+  it('sorts by lag, descending first, with unknown lag always last', async () => {
+    const user = setup()
+    await screen.findByRole('link', { name: 'billing' })
+    await user.click(screen.getByRole('button', { name: 'Load lag' }))
+    await screen.findByRole('button', { name: 'Refresh lag' })
+
+    expect(ids()).toEqual(['audit', 'billing', 'Audit-Batch'])
+    await user.click(screen.getByRole('button', { name: /Lag/ }))
+    expect(ids()).toEqual(['billing', 'audit', 'Audit-Batch'])
+    expect(within(screen.getAllByRole('row')[3]).getAllByRole('cell')[4]).toHaveTextContent('—')
+  })
+
+  it('says when the overview was truncated', async () => {
+    const user = setup({
+      lag: () => Response.json(overview({ truncated: true, included_groups: 500, total_groups: 812 })),
+    })
+    await screen.findByRole('link', { name: 'billing' })
+    await user.click(screen.getByRole('button', { name: 'Load lag' }))
+
+    expect(
+      await screen.findByText(/for 500 of 812 groups — narrow the filter to see the rest/),
+    ).toBeInTheDocument()
+  })
+
+  it('marks a group whose lag failed with a tooltip', async () => {
+    const failing = overview()
+    failing.groups[0] = {
+      ...failing.groups[0],
+      total_lag: null,
+      error: { code: 'group_unavailable', message: 'coordinator down' },
+    }
+    const user = setup({ lag: () => Response.json(failing) })
+    await screen.findByRole('link', { name: 'billing' })
+    await user.click(screen.getByRole('button', { name: 'Load lag' }))
+
+    expect(await screen.findByTitle('coordinator down')).toHaveTextContent('!')
+  })
+
+  it('toasts a CSV download refusal', async () => {
+    const user = setup({
+      csv: () =>
+        Response.json(
+          { code: 'too_many_groups', message: 'Too many groups for a CSV', field: 'filter' },
+          { status: 422 },
+        ),
+    })
+    await screen.findByRole('link', { name: 'billing' })
+
+    await user.click(screen.getByRole('button', { name: 'Download offsets CSV' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many groups for a CSV')
+  })
+
+  it('saves the CSV under the server-given filename', async () => {
+    Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} })
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe('dev-offsets.csv')
+    })
+    const user = setup()
+    await screen.findByRole('link', { name: 'billing' })
+
+    await user.click(screen.getByRole('button', { name: 'Download offsets CSV' }))
+
+    await waitFor(() => expect(click).toHaveBeenCalledOnce())
+    click.mockRestore()
+    Reflect.deleteProperty(URL, 'createObjectURL')
+    Reflect.deleteProperty(URL, 'revokeObjectURL')
   })
 })
