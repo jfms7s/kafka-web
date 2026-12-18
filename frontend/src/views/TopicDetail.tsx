@@ -7,6 +7,7 @@ import { ConsumersTab } from './ConsumersTab'
 import { LiveTab } from './LiveTab'
 import { MessagesTab } from './MessagesTab'
 import { PublishTab } from './PublishTab'
+import { SearchTab } from './SearchTab'
 
 interface TabProps {
   cluster: string
@@ -19,6 +20,7 @@ interface TabProps {
 const TABS: readonly { id: string; label: string; Panel: ComponentType<TabProps> }[] = [
   { id: 'messages', label: 'Messages', Panel: MessagesTab },
   { id: 'live', label: 'Live', Panel: LiveTab },
+  { id: 'search', label: 'Search', Panel: SearchTab },
   { id: 'consumers', label: 'Consumers', Panel: ConsumersTab },
   { id: 'config', label: 'Config', Panel: ConfigTab },
   { id: 'publish', label: 'Publish', Panel: PublishTab },

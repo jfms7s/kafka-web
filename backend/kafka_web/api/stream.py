@@ -18,15 +18,25 @@ import json
 import logging
 import threading
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol
 
 from confluent_kafka import Message
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from kafka_web.api.deps import get_registry
 from kafka_web.api.schemas.stream import StreamRequest
 from kafka_web.api.security import request_is_same_origin
+from kafka_web.api.ws_end import (
+    CLIENT_GONE,
+    CLOSE_ERROR,
+    CLOSE_NORMAL,
+    CLOSE_POLICY,
+    CLUSTER_CHANGED,
+    End,
+    error_end,
+    finish,
+)
 from kafka_web.errors import AppError, BrokerError, validation_failed_from
 from kafka_web.kafka.consumer import validate_start
 from kafka_web.kafka.registry import ConnectionRegistry
@@ -50,24 +60,7 @@ FRAME_MAX_CHARS = 4 * 1024 * 1024
 JOIN_TIMEOUT_S = WORST_CASE_STOP_S + 1.0
 
 
-_CLOSE_NORMAL = status.WS_1000_NORMAL_CLOSURE
-_CLOSE_GOING_AWAY = status.WS_1001_GOING_AWAY
-_CLOSE_POLICY = status.WS_1008_POLICY_VIOLATION
-_CLOSE_ERROR = status.WS_1011_INTERNAL_ERROR
-
-
-@dataclass(frozen=True)
-class _End:
-    """How a stream ends: an optional last frame, then an optional close code (None: the
-    client is already gone)."""
-
-    frame: dict[str, Any] | None = None
-    code: int | None = None
-
-
-_CLIENT_STOPPED = _End(code=_CLOSE_NORMAL)
-_CLIENT_GONE = _End()
-_CLUSTER_CHANGED = _End({"type": "closed", "reason": "cluster_changed"}, _CLOSE_GOING_AWAY)
+_CLIENT_STOPPED = End(code=CLOSE_NORMAL)
 
 
 class _Worker(Protocol):
@@ -123,10 +116,6 @@ def _messages_frame(items: list[str]) -> str:
     return f'{{"type":"messages","items":[{",".join(items)}]}}'
 
 
-def _error_end(exc: AppError, code: int) -> _End:
-    return _End({"type": "error", **exc.to_body()}, code)
-
-
 def _parse(
     start: str, offset: str | None, timestamp: str | None, partition: str | None
 ) -> StreamRequest:
@@ -155,7 +144,7 @@ async def stream(
     # The HTTP Origin middleware does not see WebSockets, and browsers let any page open one:
     # refuse another origin's page before accepting (the handshake then fails with 403).
     if not request_is_same_origin(ws.scope):
-        await ws.close(code=_CLOSE_POLICY)
+        await ws.close(code=CLOSE_POLICY)
         return
     await ws.accept()
     registry = get_registry(ws)
@@ -165,7 +154,7 @@ async def stream(
         # the admin the worker's watermark lookup uses; no second read of the config store.
         connection = await asyncio.to_thread(registry.get, name)
     except AppError as exc:
-        await _finish(ws, _error_end(exc, _CLOSE_POLICY if exc.status < 500 else _CLOSE_ERROR))
+        await finish(ws, error_end(exc, CLOSE_POLICY if exc.status < 500 else CLOSE_ERROR))
         return
     worker = StreamWorker(
         connection.client_config,
@@ -178,10 +167,10 @@ async def stream(
         poll_interval=ws.app.state.stream_poll_interval,
     )
     end = await _run(ws, registry, name, worker)
-    await _finish(ws, end)
+    await finish(ws, end)
 
 
-async def _run(ws: WebSocket, registry: ConnectionRegistry, name: str, worker: _Worker) -> _End:
+async def _run(ws: WebSocket, registry: ConnectionRegistry, name: str, worker: _Worker) -> End:
     """Run the worker for as long as the stream lives; always stops, joins and unregisters it
     before returning, so the final frame/close reaches the client after the cleanup."""
     stop, queue = worker.stop_event, worker.queue
@@ -190,7 +179,7 @@ async def _run(ws: WebSocket, registry: ConnectionRegistry, name: str, worker: _
     registry.register_stream(name, stop)
     try:
         if stop.is_set():
-            return _CLUSTER_CHANGED
+            return CLUSTER_CHANGED
         worker.start()
         return await _pump(ws, queue, worker, stop)
     finally:
@@ -207,7 +196,7 @@ async def _run(ws: WebSocket, registry: ConnectionRegistry, name: str, worker: _
 
 async def _pump(
     ws: WebSocket, queue: BoundedDropQueue[Message], worker: _Worker, stop: threading.Event
-) -> _End:
+) -> End:
     receiver = asyncio.create_task(_receive(ws, stop))
     try:
         while True:
@@ -222,7 +211,7 @@ async def _pump(
                 await asyncio.wait([receiver], timeout=FLUSH_INTERVAL_S)
     except WebSocketDisconnect:
         stop.set()
-        return _CLIENT_GONE
+        return CLIENT_GONE
     finally:
         receiver.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -230,39 +219,30 @@ async def _pump(
 
 
 def _pump_end(
-    receiver: asyncio.Task[_End],
+    receiver: asyncio.Task[End],
     stop: threading.Event,
     worker: _Worker,
     alive: bool,
     batch: Batch,
-) -> _End | None:
+) -> End | None:
     """How the stream ends after a flush, or None to keep pumping."""
     if receiver.done():
         return receiver.result()
     if stop.is_set():  # set by the registry: the cluster was edited/deleted/disconnected
-        return _CLUSTER_CHANGED
+        return CLUSTER_CHANGED
     if not alive and batch.count < BATCH_SIZE:
         error = worker.error or BrokerError("The live stream ended unexpectedly")
-        return _error_end(error, _CLOSE_ERROR)
+        return error_end(error, CLOSE_ERROR)
     return None
 
 
-async def _receive(ws: WebSocket, stop: threading.Event) -> _End:
+async def _receive(ws: WebSocket, stop: threading.Event) -> End:
     """Wait for the client's `"stop"` or its disconnect; either stops the worker at once."""
     while True:
         message = await ws.receive()
         if message["type"] == "websocket.disconnect":
             stop.set()
-            return _CLIENT_GONE
+            return CLIENT_GONE
         if message.get("text") == "stop":
             stop.set()
             return _CLIENT_STOPPED
-
-
-async def _finish(ws: WebSocket, end: _End) -> None:
-    """Send the last frame and close; the client may already be gone, which is fine."""
-    with contextlib.suppress(WebSocketDisconnect, RuntimeError):
-        if end.frame is not None:
-            await ws.send_json(end.frame)
-        if end.code is not None:
-            await ws.close(code=end.code)

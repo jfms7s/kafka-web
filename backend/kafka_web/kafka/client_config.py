@@ -39,6 +39,8 @@ SNAPSHOT_MIN_QUEUED_MESSAGES = 1_000
 SNAPSHOT_QUEUED_MAX_KBYTES = 4_096
 # Stream consumers only: byte cap on the prefetch queue.
 STREAM_QUEUED_MAX_KBYTES = 8_192
+# Search consumers only: a larger prefetch queue keeps a long scan network-bound.
+SEARCH_QUEUED_MAX_KBYTES = 32_768
 TLS_VERIFICATION = {
     "enable.ssl.certificate.verification": "true",
     "ssl.endpoint.identification.algorithm": "https",
@@ -150,4 +152,12 @@ def stream_consumer_config(
     return {
         **consumer_config(base, partition_eof=False, error_cb=error_cb),
         "queued.max.messages.kbytes": str(STREAM_QUEUED_MAX_KBYTES),
+    }
+
+
+def search_consumer_config(base: dict[str, str]) -> dict[str, Any]:
+    """`consumer_config` for a message search (EOF events on), with a 32 MiB prefetch queue."""
+    return {
+        **consumer_config(base, partition_eof=True),
+        "queued.max.messages.kbytes": str(SEARCH_QUEUED_MAX_KBYTES),
     }

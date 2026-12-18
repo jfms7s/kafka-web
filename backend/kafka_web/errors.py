@@ -58,6 +58,11 @@ class Conflict(AppError):
     code = "conflict"
 
 
+class TooManySearches(AppError):
+    status = 429
+    code = "too_many_searches"
+
+
 class BrokerError(AppError):
     status = 502
     code = "broker_error"

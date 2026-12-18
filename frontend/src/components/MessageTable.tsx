@@ -1,24 +1,41 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useEffect, useRef, useState } from 'react'
 import type { MessageView } from '../api/hooks/messages'
+import type { Truncated } from '../api/hooks/useSearch'
 import { formatTimestamp, messageId } from './decoded'
 import { DecodedPreview, DecodedValue } from './DecodedValue'
 
 const COLUMNS = 'grid grid-cols-[5rem_5rem_14rem_12rem_minmax(0,1fr)] items-center gap-3 px-3'
 const ROW_ESTIMATE_PX = 36
 
-function Detail({ message }: { message: MessageView }) {
+/** Marks a field the server cut short, with its original size. */
+function TruncatedBadge({ bytes }: { bytes: number | undefined | null }) {
+  if (bytes == null) return null
+  return (
+    <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800 normal-case">
+      truncated ({bytes.toLocaleString('en-US')} bytes)
+    </span>
+  )
+}
+
+function Detail({ message, truncated }: { message: MessageView; truncated?: Truncated | null }) {
   return (
     <section
       aria-label={`Message ${messageId(message)}`}
       className="space-y-3 border-t border-slate-200 bg-slate-50 px-3 py-3 text-sm"
     >
       <div>
-        <h3 className="mb-1 text-xs font-medium tracking-wide text-slate-500 uppercase">Key</h3>
+        <h3 className="mb-1 text-xs font-medium tracking-wide text-slate-500 uppercase">
+          Key
+          <TruncatedBadge bytes={truncated?.key} />
+        </h3>
         <DecodedValue value={message.key} />
       </div>
       <div>
-        <h3 className="mb-1 text-xs font-medium tracking-wide text-slate-500 uppercase">Value</h3>
+        <h3 className="mb-1 text-xs font-medium tracking-wide text-slate-500 uppercase">
+          Value
+          <TruncatedBadge bytes={truncated?.value} />
+        </h3>
         <DecodedValue value={message.value} />
       </div>
       <div>
@@ -29,7 +46,10 @@ function Detail({ message }: { message: MessageView }) {
           <dl className="space-y-2">
             {message.headers.map((header, i) => (
               <div key={i} className="grid grid-cols-[10rem_1fr] gap-3">
-                <dt className="font-mono break-all">{header.key}</dt>
+                <dt className="font-mono break-all">
+                  {header.key}
+                  <TruncatedBadge bytes={truncated?.headers?.[header.key]} />
+                </dt>
                 <dd>
                   <DecodedValue value={header.value} />
                 </dd>
@@ -46,13 +66,15 @@ interface MessageTableProps {
   messages: readonly MessageView[]
   /** Keep the newest (last) message in view whenever `messages` changes. */
   followTail?: boolean
+  /** Fields the server cut short, by message id (`messageId`); marked with a badge. */
+  truncated?: ReadonlyMap<string, Truncated>
 }
 
 /**
  * A virtualized, presentation-only table of messages; clicking a row expands its detail.
  * Which rows are expanded is the only state it owns, so any message source can feed it.
  */
-export function MessageTable({ messages, followTail = false }: MessageTableProps) {
+export function MessageTable({ messages, followTail = false, truncated }: MessageTableProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
 
@@ -93,6 +115,7 @@ export function MessageTable({ messages, followTail = false }: MessageTableProps
             const message = messages[item.index]
             const id = messageId(message)
             const open = expanded.has(id)
+            const cut = truncated?.get(id)
             return (
               <div
                 key={item.key}
@@ -115,9 +138,14 @@ export function MessageTable({ messages, followTail = false }: MessageTableProps
                   </span>
                   <span className="min-w-0 font-mono text-xs">
                     <DecodedPreview value={message.value} />
+                    {cut && (
+                      <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 font-sans text-xs text-amber-800">
+                        truncated
+                      </span>
+                    )}
                   </span>
                 </button>
-                {open && <Detail message={message} />}
+                {open && <Detail message={message} truncated={cut} />}
               </div>
             )
           })}
